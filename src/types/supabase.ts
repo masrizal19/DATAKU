@@ -65,7 +65,7 @@ export interface SupabaseFund {
 
 export interface SupabaseTransaction {
   id: string;
-  project_id: string;
+  project_id?: string | null;
   wallet_id?: string | null;
   transaction_type: 'income' | 'expense' | string;
   type?: string;

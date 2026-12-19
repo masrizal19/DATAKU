@@ -60,11 +60,11 @@ export async function testSupabaseConnection(): Promise<boolean> {
   }
   try {
     const { data, error } = await supabase
-      .from('projects')
-      .select('id')
+      .from('dataku_project_wallets')
+      .select('project_id')
       .limit(1);
 
-    console.info('[DATAKU] projects query:', {
+    console.info('[DATAKU] dataku_project_wallets query:', {
       success: !error,
       count: data?.length ?? 0
     });
@@ -72,11 +72,11 @@ export async function testSupabaseConnection(): Promise<boolean> {
     if (error) {
       if (error.code === 'PGRST205' || error.code === '42P01') {
         console.warn(
-          '[DATAKU] Tabel public.projects belum ditemukan di schema cache Supabase. Jalankan supabase-schema.sql lalu "NOTIFY pgrst, \'reload schema\';" di Supabase SQL Editor.'
+          '[DATAKU] Tabel public.dataku_project_wallets belum ditemukan di schema cache Supabase.'
         );
         return false;
       }
-      console.error('[DATAKU] projects query error:', {
+      console.error('[DATAKU] dataku_project_wallets query error:', {
         code: error.code,
         message: error.message
       });
@@ -84,7 +84,7 @@ export async function testSupabaseConnection(): Promise<boolean> {
     }
     return true;
   } catch (err: any) {
-    console.error('[DATAKU] projects connection test exception:', err?.message || err);
+    console.error('[DATAKU] dataku_project_wallets connection test exception:', err?.message || err);
     return false;
   }
 }

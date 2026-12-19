@@ -2,17 +2,33 @@ import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { SupabaseTransaction, SupabaseWalletTransfer, SupabaseWallet } from '../types/supabase';
 import { Transaction, CashSummary } from '../types';
 import { isUuidFormat } from '../utils/uuid';
+import { MANDOR_PAUJI_UID } from './userService';
 
 const JAKARTA_TZ = 'Asia/Jakarta';
 const OPTIONAL_TX_COLUMNS = new Set([
   'user_id',
   'mandor_id',
+  'created_by',
   'display_order',
   'wallet_id',
   'reference_id',
   'transaction_time',
-  'transaction_at'
+  'transaction_at',
+  'updated_at'
 ]);
+
+function resolveEffectiveUserId(explicitUserId?: string | null): string {
+  if (explicitUserId && isUuidFormat(explicitUserId)) {
+    return explicitUserId.trim();
+  }
+  if (typeof window !== 'undefined') {
+    const storedId = localStorage.getItem('dataku_mandor_id');
+    if (storedId && isUuidFormat(storedId)) {
+      return storedId.trim();
+    }
+  }
+  return MANDOR_PAUJI_UID;
+}
 
 export function normalizeTransactionType(raw?: string | null): 'income' | 'expense' {
   const val = String(raw || '').trim().toUpperCase();
@@ -75,7 +91,6 @@ function extractTimePart(raw?: string | null): string | null {
   const str = String(raw).trim();
   if (!str.includes('T')) return normalizeTime(str);
 
-  // Convert UTC / non-WIB offset timestamps into Asia/Jakarta wall-clock HH:mm:ss
   if (str.endsWith('Z') || (/[+-]\d{2}:\d{2}$/.test(str) && !str.endsWith('+07:00'))) {
     const parsed = new Date(str);
     if (!isNaN(parsed.getTime())) {
@@ -113,41 +128,54 @@ function getMissingColumnName(error: any): string | null {
 }
 
 export const transactionService = {
-  async getTransactions(projectId?: string, walletId?: string | null): Promise<SupabaseTransaction[]> {
+  async getTransactions(
+    projectId?: string,
+    walletId?: string | null,
+    userId?: string | null
+  ): Promise<SupabaseTransaction[]> {
     if (!isSupabaseConfigured) {
       return [];
     }
-    const cleanProjectId = projectId && isUuidFormat(projectId) ? projectId.trim() : null;
-    const cleanWalletId = walletId && isUuidFormat(walletId) ? walletId.trim() : null;
+    const effectiveUserId = resolveEffectiveUserId(userId);
+    const resolvedWallet = walletId && isUuidFormat(walletId)
+      ? walletId.trim()
+      : projectId && isUuidFormat(projectId)
+        ? await this.resolveProjectWalletId(projectId)
+        : null;
 
-    const applyScope = (q: any, includeWallet: boolean) => {
-      if (cleanProjectId && cleanWalletId && includeWallet) {
-        return q.or(`project_id.eq.${cleanProjectId},wallet_id.eq.${cleanWalletId}`);
+    // Query transactions TANPA project_id; scope menggunakan user_id dan wallet_id (bila tersedia)
+    const applyScope = (q: any, includeWallet: boolean, includeUser: boolean) => {
+      let next = q;
+      if (includeUser && effectiveUserId) {
+        next = next.eq('user_id', effectiveUserId);
       }
-      if (cleanProjectId) {
-        return q.eq('project_id', cleanProjectId);
+      if (includeWallet && resolvedWallet) {
+        next = next.eq('wallet_id', resolvedWallet);
       }
-      if (cleanWalletId && includeWallet) {
-        return q.eq('wallet_id', cleanWalletId);
-      }
-      return q;
+      return next;
     };
 
     try {
-      // 1. Prioritas sorting: display_order ASC, transaction_at ASC, id ASC as fallback
-      const { data, error } = await applyScope(supabase.from('transactions').select('*'), true)
+      const { data, error } = await applyScope(supabase.from('transactions').select('*'), true, true)
         .order('display_order', { ascending: true, nullsFirst: false })
         .order('transaction_at', { ascending: true })
         .order('id', { ascending: true });
 
       if (error) {
         const missingCol = getMissingColumnName(error);
-        // Fallback jika kolom display_order atau wallet_id belum ada di db pengguna
-        if (error.message.includes('display_order') || missingCol === 'wallet_id' || error.code === '42703') {
+        if (
+          error.message.includes('display_order') ||
+          error.message.includes('transaction_at') ||
+          missingCol === 'wallet_id' ||
+          missingCol === 'user_id' ||
+          error.code === '42703' ||
+          error.code === 'PGRST204'
+        ) {
           console.warn('Menyesuaikan query transactions karena perbedaan skema kolom:', error.message);
           const { data: fbData, error: fbError } = await applyScope(
             supabase.from('transactions').select('*'),
-            missingCol !== 'wallet_id'
+            missingCol !== 'wallet_id',
+            missingCol !== 'user_id'
           )
             .order('created_at', { ascending: true })
             .order('id', { ascending: true });
@@ -157,11 +185,9 @@ export const transactionService = {
         throw error;
       }
 
-      // Self-healing migration: Jika ada transaksi yang belum memiliki display_order (> 0)
       if (data && data.length > 0) {
         const needMigration = data.some(t => t.display_order === null || t.display_order === 0);
         if (needMigration) {
-          console.log(`Migrating display_order sequentially for project ${projectId}...`);
           const sortedForMigration = [...data].sort((a, b) => {
             const dateA = new Date(a.transaction_at || a.transaction_date || a.created_at || 0).getTime();
             const dateB = new Date(b.transaction_at || b.transaction_date || b.created_at || 0).getTime();
@@ -169,17 +195,13 @@ export const transactionService = {
             return (a.id || '').localeCompare(b.id || '');
           });
 
-          const updates = sortedForMigration.map((t, idx) => ({
-            id: t.id,
-            display_order: idx + 1
-          }));
-
-          const promises = updates.map(item => {
+          const promises = sortedForMigration.map((item, idx) => {
             if (!isUuidFormat(item.id)) return Promise.resolve();
             return supabase
               .from('transactions')
-              .update({ display_order: item.display_order })
-              .eq('id', item.id);
+              .update({ display_order: idx + 1 })
+              .eq('id', item.id)
+              .eq('user_id', effectiveUserId);
           });
 
           try {
@@ -197,73 +219,88 @@ export const transactionService = {
       return data || [];
     } catch (err) {
       console.error('Error fetching sorted transactions, falling back to basic created_at:', err);
-      const { data, error } = await applyScope(supabase.from('transactions').select('*'), false)
+      const { data, error } = await applyScope(supabase.from('transactions').select('*'), false, true)
         .order('created_at', { ascending: true });
       if (error) throw error;
       return data || [];
     }
   },
 
-  async getWalletTransfers(projectId?: string, walletId?: string | null): Promise<SupabaseWalletTransfer[]> {
+  async getWalletTransfers(
+    projectId?: string,
+    walletId?: string | null,
+    userId?: string | null
+  ): Promise<SupabaseWalletTransfer[]> {
     if (!isSupabaseConfigured) {
       return [];
     }
-    const cleanProjectId = projectId && isUuidFormat(projectId) ? projectId.trim() : null;
-    const cleanWalletId = walletId && isUuidFormat(walletId) ? walletId.trim() : null;
+    const effectiveUserId = resolveEffectiveUserId(userId);
+    const cleanWalletId = walletId && isUuidFormat(walletId)
+      ? walletId.trim()
+      : projectId && isUuidFormat(projectId)
+        ? await this.resolveProjectWalletId(projectId)
+        : null;
+
+    if (!cleanWalletId) {
+      return [];
+    }
+
     try {
-      let query = supabase.from('wallet_transfers').select('*');
-      if (cleanProjectId && cleanWalletId) {
-        query = query.or(`project_id.eq.${cleanProjectId},from_wallet_id.eq.${cleanWalletId},to_wallet_id.eq.${cleanWalletId}`);
-      } else if (cleanProjectId) {
-        query = query.eq('project_id', cleanProjectId);
-      } else if (cleanWalletId) {
-        query = query.or(`from_wallet_id.eq.${cleanWalletId},to_wallet_id.eq.${cleanWalletId}`);
-      }
-      const { data, error } = await query.order('created_at', { ascending: false });
+      const { data, error } = await supabase
+        .from('wallet_transfers')
+        .select('*')
+        .eq('user_id', effectiveUserId)
+        .or(`from_wallet_id.eq.${cleanWalletId},to_wallet_id.eq.${cleanWalletId}`)
+        .order('created_at', { ascending: false });
+
       if (error) {
-        if (error.code === '42P01' || error.code === 'PGRST205' || error.message?.includes('wallet_transfers')) {
-          return [];
+        if (error.code === '42703' || error.code === 'PGRST204') {
+          const { data: noUserFilter, error: fbErr } = await supabase
+            .from('wallet_transfers')
+            .select('*')
+            .or(`from_wallet_id.eq.${cleanWalletId},to_wallet_id.eq.${cleanWalletId}`)
+            .order('created_at', { ascending: false });
+          if (!fbErr) return (noUserFilter as SupabaseWalletTransfer[]) || [];
         }
-        // Jangan fallback ke semua wallet_transfers proyek lain jika filter kolom tidak ada
-        if (error.code === '42703') {
-          if (cleanProjectId) {
-            const { data: projOnly, error: projErr } = await supabase
-              .from('wallet_transfers')
-              .select('*')
-              .eq('project_id', cleanProjectId)
-              .order('created_at', { ascending: false });
-            if (!projErr) return (projOnly as SupabaseWalletTransfer[]) || [];
-          }
-          return [];
-        }
-        console.warn('Error fetching wallet_transfers:', error.message);
         return [];
       }
       return (data as SupabaseWalletTransfer[]) || [];
-    } catch (err: any) {
-      console.warn('wallet_transfers lookup skipped:', err?.message || err);
+    } catch {
       return [];
     }
   },
 
-  async findTransactionByReference(projectId: string, referenceId: string): Promise<SupabaseTransaction | null> {
-    if (!isSupabaseConfigured || !isUuidFormat(projectId) || !isUuidFormat(referenceId)) {
+  async findTransactionByReference(
+    projectId: string,
+    referenceId: string,
+    walletId?: string | null,
+    userId?: string | null
+  ): Promise<SupabaseTransaction | null> {
+    if (!isSupabaseConfigured || !isUuidFormat(referenceId)) {
       return null;
     }
+    const effectiveUserId = resolveEffectiveUserId(userId);
+    const cleanWalletId = walletId && isUuidFormat(walletId)
+      ? walletId.trim()
+      : isUuidFormat(projectId)
+        ? await this.resolveProjectWalletId(projectId)
+        : null;
+
     try {
-      const { data, error } = await supabase
+      let query = supabase
         .from('transactions')
         .select('*')
-        .eq('project_id', projectId.trim())
-        .eq('reference_id', referenceId.trim())
-        .limit(1)
-        .maybeSingle();
+        .eq('user_id', effectiveUserId)
+        .eq('reference_id', referenceId.trim());
+      if (cleanWalletId) {
+        query = query.eq('wallet_id', cleanWalletId);
+      }
+      const { data, error } = await query.limit(1).maybeSingle();
 
       if (error) {
-        if (error.code === '42703' || error.message?.includes('reference_id')) {
+        if (error.code === '42703' || error.code === 'PGRST204' || error.message?.includes('reference_id')) {
           return null;
         }
-        console.warn('Error checking transaction by reference_id:', error.message);
         return null;
       }
       return (data as SupabaseTransaction) || null;
@@ -277,23 +314,36 @@ export const transactionService = {
     recipient: string,
     amount: number,
     transactionDate: string,
-    createdAfterIso: string
+    createdAfterIso: string,
+    walletId?: string | null,
+    userId?: string | null
   ): Promise<SupabaseTransaction | null> {
-    if (!isSupabaseConfigured || !isUuidFormat(projectId)) {
+    if (!isSupabaseConfigured) {
       return null;
     }
+    const effectiveUserId = resolveEffectiveUserId(userId);
+    const cleanWalletId = walletId && isUuidFormat(walletId)
+      ? walletId.trim()
+      : isUuidFormat(projectId)
+        ? await this.resolveProjectWalletId(projectId)
+        : null;
+
     try {
       const datePart = extractDatePart(transactionDate);
-      const { data, error } = await supabase
+      let query = supabase
         .from('transactions')
         .select('*')
-        .eq('project_id', projectId.trim())
+        .eq('user_id', effectiveUserId)
         .eq('transaction_type', 'expense')
         .eq('category', 'Upah Tukang')
         .eq('recipient', recipient)
         .eq('amount', Number(amount) || 0)
         .eq('transaction_date', datePart)
-        .gte('created_at', createdAfterIso)
+        .gte('created_at', createdAfterIso);
+      if (cleanWalletId) {
+        query = query.eq('wallet_id', cleanWalletId);
+      }
+      const { data, error } = await query
         .order('created_at', { ascending: false })
         .limit(1)
         .maybeSingle();
@@ -315,38 +365,36 @@ export const transactionService = {
     if (!isSupabaseConfigured) {
       return { wallets: [], isSchemaCacheMissing: false };
     }
+    const effectiveUserId = resolveEffectiveUserId();
     try {
-      const { data, error } = await supabase.from('wallets').select('*').order('name', { ascending: true });
-      if (error) {
-        const code = String(error.code || '');
-        const msg = String(error.message || '');
-        if (
-          code === '42P01' ||
-          code === 'PGRST205' ||
-          /could not find the table ['"]?public\.wallets['"]?/i.test(msg)
-        ) {
-          return {
-            wallets: [],
-            isSchemaCacheMissing: true,
-            errorMessage: `PGRST205: Tabel 'public.wallets' belum tersedia di schema cache Supabase (${error.message}).`
-          };
-        }
-        const { data: fbData, error: fbErr } = await supabase.from('wallets').select('*');
-        if (fbErr) {
-          const fbCode = String(fbErr.code || '');
-          const fbMsg = String(fbErr.message || '');
-          if (fbCode === '42P01' || fbCode === 'PGRST205' || /could not find the table ['"]?public\.wallets['"]?/i.test(fbMsg)) {
-            return {
-              wallets: [],
-              isSchemaCacheMissing: true,
-              errorMessage: `PGRST205: Tabel 'public.wallets' belum tersedia di schema cache Supabase (${fbErr.message}).`
-            };
-          }
-          return { wallets: [], isSchemaCacheMissing: false, errorMessage: fbErr.message };
-        }
-        return { wallets: (fbData as SupabaseWallet[]) || [], isSchemaCacheMissing: false };
+      let { data, error } = await supabase
+        .from('dataku_project_wallets')
+        .select('*')
+        .or(`user_id.eq.${effectiveUserId},user_id.is.null`);
+
+      if (error && (error.code === '42703' || String(error.message || '').includes('user_id'))) {
+        ({ data, error } = await supabase.from('dataku_project_wallets').select('*'));
       }
-      return { wallets: (data as SupabaseWallet[]) || [], isSchemaCacheMissing: false };
+
+      if (error) {
+        return { wallets: [], isSchemaCacheMissing: false, errorMessage: error.message };
+      }
+
+      const map = new Map<string, SupabaseWallet>();
+      for (const row of (data as any[]) || []) {
+        if (row?.wallet_id && isUuidFormat(row.wallet_id)) {
+          const wid = row.wallet_id.trim();
+          map.set(wid, {
+            id: wid,
+            project_id: row.project_id ?? null,
+            name: row.project_name || row.name || `Kas Proyek ${String(row.project_id || '').slice(0, 8)}`,
+            balance: 0,
+            user_id: row.user_id ?? effectiveUserId,
+            updated_at: row.updated_at
+          });
+        }
+      }
+      return { wallets: Array.from(map.values()), isSchemaCacheMissing: false };
     } catch (err: any) {
       return { wallets: [], isSchemaCacheMissing: false, errorMessage: err?.message };
     }
@@ -369,78 +417,43 @@ export const transactionService = {
     }
 
     const cleanProjectId = projectId.trim();
-    const collected = new Map<string, SupabaseWallet>();
-
-    // 1. Cek wallet yang terikat langsung lewat wallets.project_id
+    const effectiveUserId = resolveEffectiveUserId();
     try {
-      const { data, error } = await supabase
-        .from('wallets')
-        .select('*')
-        .eq('project_id', cleanProjectId);
-
-      if (!error && Array.isArray(data)) {
-        for (const w of data as SupabaseWallet[]) {
-          if (w?.id) collected.set(w.id, w);
-        }
-      }
-    } catch {
-      // ignore if column project_id does not exist on wallets
-    }
-
-    // 2. Cek wallet eksplisit dari dataku_project_wallets / projects.wallet_id (hanya milik projectId ini)
-    const explicitIds = new Set<string>();
-    try {
-      const { data: pwRows, error: pwErr } = await supabase
+      let { data: pwRows, error: pwErr } = await supabase
         .from('dataku_project_wallets')
-        .select('wallet_id, updated_at, created_at')
-        .eq('project_id', cleanProjectId);
-      if (!pwErr && Array.isArray(pwRows)) {
-        const sortedPw = [...pwRows].sort((a: any, b: any) => {
-          const aValid = isUuidFormat(a?.wallet_id) ? 1 : 0;
-          const bValid = isUuidFormat(b?.wallet_id) ? 1 : 0;
-          if (aValid !== bValid) return bValid - aValid;
-          return new Date(b?.updated_at || b?.created_at || 0).getTime() - new Date(a?.updated_at || a?.created_at || 0).getTime();
-        });
-        for (const r of sortedPw) {
-          if (r?.wallet_id && isUuidFormat(r.wallet_id)) {
-            explicitIds.add(r.wallet_id.trim());
-          }
-        }
-      }
-    } catch {
-      // table dataku_project_wallets may not exist yet
-    }
+        .select('*')
+        .eq('project_id', cleanProjectId)
+        .or(`user_id.eq.${effectiveUserId},user_id.is.null`);
 
-    try {
-      const { data: projRow, error: projErr } = await supabase
-        .from('projects')
-        .select('wallet_id')
-        .eq('id', cleanProjectId)
-        .maybeSingle();
-      if (!projErr && projRow?.wallet_id && isUuidFormat(projRow.wallet_id)) {
-        explicitIds.add(projRow.wallet_id.trim());
-      }
-    } catch {
-      // ignore if column wallet_id does not exist on projects
-    }
-
-    if (explicitIds.size > 0) {
-      try {
-        const { data: explicitWallets, error: ewErr } = await supabase
-          .from('wallets')
+      if (pwErr && (pwErr.code === '42703' || String(pwErr.message || '').includes('user_id'))) {
+        ({ data: pwRows, error: pwErr } = await supabase
+          .from('dataku_project_wallets')
           .select('*')
-          .in('id', Array.from(explicitIds));
-        if (!ewErr && Array.isArray(explicitWallets)) {
-          for (const w of explicitWallets as SupabaseWallet[]) {
-            if (w?.id) collected.set(w.id, w);
-          }
-        }
-      } catch {
-        // ignore if wallets table missing
+          .eq('project_id', cleanProjectId));
       }
-    }
 
-    return Array.from(collected.values());
+      if (pwErr || !Array.isArray(pwRows)) {
+        return [];
+      }
+
+      const collected = new Map<string, SupabaseWallet>();
+      for (const r of pwRows as any[]) {
+        if (r?.wallet_id && isUuidFormat(r.wallet_id)) {
+          const wid = r.wallet_id.trim();
+          collected.set(wid, {
+            id: wid,
+            project_id: cleanProjectId,
+            name: r.project_name || r.name || `Kas Proyek`,
+            balance: 0,
+            user_id: r.user_id ?? effectiveUserId,
+            updated_at: r.updated_at
+          });
+        }
+      }
+      return Array.from(collected.values());
+    } catch {
+      return [];
+    }
   },
 
   async resolveProjectWalletId(projectId: string, preferredWalletId?: string | null): Promise<string | null> {
@@ -452,13 +465,21 @@ export const transactionService = {
     }
 
     const cleanProjectId = projectId.trim();
+    const effectiveUserId = resolveEffectiveUserId();
 
-    // 1. Cek dataku_project_wallets secara eksplisit berdasarkan project_id
     try {
-      const { data: pwRows, error: pwErr } = await supabase
+      let { data: pwRows, error: pwErr } = await supabase
         .from('dataku_project_wallets')
         .select('wallet_id, updated_at, created_at')
-        .eq('project_id', cleanProjectId);
+        .eq('project_id', cleanProjectId)
+        .or(`user_id.eq.${effectiveUserId},user_id.is.null`);
+
+      if (pwErr && (pwErr.code === '42703' || String(pwErr.message || '').includes('user_id'))) {
+        ({ data: pwRows, error: pwErr } = await supabase
+          .from('dataku_project_wallets')
+          .select('wallet_id, updated_at, created_at')
+          .eq('project_id', cleanProjectId));
+      }
 
       if (!pwErr && Array.isArray(pwRows)) {
         const bestPw = [...pwRows]
@@ -471,55 +492,29 @@ export const transactionService = {
         }
       }
     } catch {
-      // continue check
-    }
-
-    // 2. Cek kolom wallet_id pada public.projects
-    try {
-      const { data: projRow, error: projErr } = await supabase
-        .from('projects')
-        .select('wallet_id')
-        .eq('id', cleanProjectId)
-        .maybeSingle();
-
-      if (!projErr && projRow?.wallet_id && isUuidFormat(projRow.wallet_id)) {
-        return projRow.wallet_id.trim();
-      }
-    } catch {
-      // continue check
-    }
-
-    // 3. Cek public.wallets yang eksplisit memiliki project_id === cleanProjectId (JANGAN fallback ke proyek lain)
-    try {
-      const { data: walletRows, error: walletErr } = await supabase
-        .from('wallets')
-        .select('id, project_id')
-        .eq('project_id', cleanProjectId)
-        .limit(1);
-
-      if (!walletErr && Array.isArray(walletRows) && walletRows[0]?.id && isUuidFormat(walletRows[0].id)) {
-        return walletRows[0].id.trim();
-      }
-    } catch {
-      // ignore if project_id column missing on wallets
+      // ignore if lookup unavailable
     }
 
     return null;
   },
 
-  async getCashSummary(projectId: string, walletId?: string | null): Promise<CashSummary | null> {
+  async getCashSummary(
+    projectId: string,
+    walletId?: string | null,
+    userId?: string | null
+  ): Promise<CashSummary | null> {
     if (!isSupabaseConfigured || !isUuidFormat(projectId)) {
       return null;
     }
 
     const cleanProjectId = projectId.trim();
+    const effectiveUserId = resolveEffectiveUserId(userId);
     const cleanWalletId = walletId && isUuidFormat(walletId) ? walletId.trim() : null;
 
     const paramAttempts: Record<string, any>[] = [
+      ...(cleanWalletId ? [{ p_wallet_id: cleanWalletId, p_user_id: effectiveUserId }] : []),
       ...(cleanWalletId ? [{ p_project_id: cleanProjectId, p_wallet_id: cleanWalletId }] : []),
-      { p_project_id: cleanProjectId },
-      ...(cleanWalletId ? [{ project_id: cleanProjectId, wallet_id: cleanWalletId }] : []),
-      { project_id: cleanProjectId }
+      { p_user_id: effectiveUserId }
     ];
 
     const pickNumber = (obj: Record<string, any>, keys: string[]): number | null => {
@@ -537,13 +532,9 @@ export const transactionService = {
         if (error) {
           const code = String(error.code || '');
           const msg = String(error.message || '');
-          if (code === 'PGRST202' || /could not find the function/i.test(msg)) {
+          if (code === 'PGRST202' || code === '42883' || code === '42703' || /could not find|does not exist/i.test(msg)) {
             continue;
           }
-          if (code === '42883') {
-            continue;
-          }
-          console.warn('[transactionService] RPC get_dataku_cash_summary error:', error.message);
           return null;
         }
 
@@ -599,8 +590,7 @@ export const transactionService = {
           source: 'rpc',
           updatedAt: new Date().toISOString()
         };
-      } catch (err: any) {
-        console.warn('[transactionService] get_dataku_cash_summary skipped:', err?.message || err);
+      } catch {
         return null;
       }
     }
@@ -613,23 +603,36 @@ export const transactionService = {
     recipient: string,
     amount: number,
     transactionDate: string,
-    createdAfterIso: string
+    createdAfterIso: string,
+    walletId?: string | null,
+    userId?: string | null
   ): Promise<SupabaseTransaction | null> {
-    if (!isSupabaseConfigured || !isUuidFormat(projectId)) {
+    if (!isSupabaseConfigured) {
       return null;
     }
+    const effectiveUserId = resolveEffectiveUserId(userId);
+    const cleanWalletId = walletId && isUuidFormat(walletId)
+      ? walletId.trim()
+      : isUuidFormat(projectId)
+        ? await this.resolveProjectWalletId(projectId)
+        : null;
+
     try {
       const datePart = extractDatePart(transactionDate);
-      const { data, error } = await supabase
+      let query = supabase
         .from('transactions')
         .select('*')
-        .eq('project_id', projectId.trim())
+        .eq('user_id', effectiveUserId)
         .eq('transaction_type', 'expense')
         .eq('category', 'Material')
         .eq('recipient', recipient)
         .eq('amount', Number(amount) || 0)
         .eq('transaction_date', datePart)
-        .gte('created_at', createdAfterIso)
+        .gte('created_at', createdAfterIso);
+      if (cleanWalletId) {
+        query = query.eq('wallet_id', cleanWalletId);
+      }
+      const { data, error } = await query
         .order('created_at', { ascending: false })
         .limit(1)
         .maybeSingle();
@@ -644,7 +647,7 @@ export const transactionService = {
   },
 
   async createTransaction(tx: {
-    project_id: string;
+    project_id?: string;
     wallet_id?: string | null;
     user_id?: string | null;
     type?: string;
@@ -662,49 +665,28 @@ export const transactionService = {
     if (!isSupabaseConfigured) {
       throw new Error('Supabase database is not configured.');
     }
-    if (!isUuidFormat(tx.project_id)) {
-      throw new Error('Project ID tidak valid.');
-    }
     const normalizedAmount = Number(tx.amount);
     if (!Number.isFinite(normalizedAmount) || normalizedAmount <= 0) {
       throw new Error('Nominal transaksi harus lebih besar dari 0.');
     }
 
-    const cleanProjectId = tx.project_id.trim();
+    const effectiveUserId = resolveEffectiveUserId(tx.user_id || tx.created_by);
+    const resolvedWalletId = tx.wallet_id && isUuidFormat(tx.wallet_id)
+      ? tx.wallet_id.trim()
+      : tx.project_id && isUuidFormat(tx.project_id)
+        ? await this.resolveProjectWalletId(tx.project_id)
+        : null;
 
-    // Pastikan user_id terisi dari parameter eksplisit, created_by, atau sesi auth Supabase
-    let effectiveUserId: string | undefined =
-      tx.user_id && isUuidFormat(tx.user_id)
-        ? tx.user_id.trim()
-        : tx.created_by && isUuidFormat(tx.created_by)
-          ? tx.created_by.trim()
-          : undefined;
-
-    if (!effectiveUserId) {
-      try {
-        const { data: authData } = await supabase.auth.getUser();
-        if (authData?.user?.id && isUuidFormat(authData.user.id)) {
-          effectiveUserId = authData.user.id.trim();
-        }
-      } catch {
-        // ignore if using custom mandor auth
-      }
-    }
-
-    // Pastikan wallet_id proyek aktif selalu terisi jika tersedia di database
-    const resolvedWalletId = await this.resolveProjectWalletId(cleanProjectId, tx.wallet_id);
-
-    // Hitung display_order otomatis jika tidak diberikan (mencari max + 1)
     let displayOrder = tx.display_order;
     if (displayOrder === undefined) {
       try {
         let maxQuery = supabase
           .from('transactions')
           .select('display_order')
-          .eq('project_id', cleanProjectId);
+          .eq('user_id', effectiveUserId);
 
-        if (effectiveUserId) {
-          maxQuery = maxQuery.eq('created_by', effectiveUserId);
+        if (resolvedWalletId) {
+          maxQuery = maxQuery.eq('wallet_id', resolvedWalletId);
         }
 
         const { data, error } = await maxQuery
@@ -725,8 +707,9 @@ export const transactionService = {
     const datePart = extractDatePart(tx.transaction_date);
     const timePart = normalizeTime(tx.transaction_time) || extractTimePart(tx.transaction_date) || getCurrentJakartaTime();
 
+    // Tabel public.transactions tidak memiliki kolom project_id; gunakan user_id & wallet_id (bila tersedia)
     const insertData: Record<string, any> = {
-      project_id: cleanProjectId,
+      user_id: effectiveUserId,
       transaction_type: txType,
       category: tx.category,
       amount: normalizedAmount,
@@ -744,11 +727,6 @@ export const transactionService = {
     }
     if (tx.reference_id && isUuidFormat(tx.reference_id)) {
       insertData.reference_id = tx.reference_id.trim();
-    }
-    if (effectiveUserId) {
-      insertData.user_id = effectiveUserId;
-      insertData.created_by = effectiveUserId;
-      insertData.mandor_id = effectiveUserId;
     }
 
     try {
@@ -805,37 +783,20 @@ export const transactionService = {
       throw new Error('Transaction ID tidak valid.');
     }
 
+    const effectiveUserId = resolveEffectiveUserId(updates.user_id || updates.created_by);
+
     const updateData: Record<string, any> = {
+      user_id: effectiveUserId,
       updated_at: new Date().toISOString()
     };
 
-    let resolvedWalletId: string | null | undefined = undefined;
-    if (updates.wallet_id !== undefined) {
-      if (updates.wallet_id && isUuidFormat(updates.wallet_id)) {
-        resolvedWalletId = updates.wallet_id.trim();
-      } else if (updates.project_id && isUuidFormat(updates.project_id)) {
-        resolvedWalletId = await this.resolveProjectWalletId(updates.project_id);
-      } else {
-        resolvedWalletId = null;
-      }
-      if (resolvedWalletId !== undefined) {
+    if (updates.wallet_id && isUuidFormat(updates.wallet_id)) {
+      updateData.wallet_id = updates.wallet_id.trim();
+    } else if (updates.project_id && isUuidFormat(updates.project_id)) {
+      const resolvedWalletId = await this.resolveProjectWalletId(updates.project_id);
+      if (resolvedWalletId) {
         updateData.wallet_id = resolvedWalletId;
       }
-    } else if (updates.project_id && isUuidFormat(updates.project_id)) {
-      const explicitWallet = await this.resolveProjectWalletId(updates.project_id);
-      if (explicitWallet) {
-        updateData.wallet_id = explicitWallet;
-      }
-    }
-
-    const explicitUserId =
-      updates.user_id && isUuidFormat(updates.user_id)
-        ? updates.user_id.trim()
-        : updates.created_by && isUuidFormat(updates.created_by)
-          ? updates.created_by.trim()
-          : undefined;
-    if (explicitUserId) {
-      updateData.user_id = explicitUserId;
     }
 
     if (updates.category !== undefined) updateData.category = updates.category;
@@ -845,7 +806,6 @@ export const transactionService = {
 
     const shouldPreserveTime = updates.preserveTime !== false;
     if (updates.transaction_date !== undefined || updates.transaction_time !== undefined) {
-      // Ambil transaction_date & transaction_time lama agar jam tidak reset ke 00:00
       let existingDate: string | null = null;
       let existingTime: string | null = null;
 
@@ -877,7 +837,6 @@ export const transactionService = {
 
       let resolvedTime: string | null = null;
       if (explicitTime) {
-        // Jika caller hanya mengirim HH:mm:00 yang sama dengan jam lama berdetik, pertahankan detiknya
         if (
           shouldPreserveTime &&
           existingTime &&
@@ -888,7 +847,6 @@ export const transactionService = {
           resolvedTime = explicitTime;
         }
       } else if (timeFromDateStr) {
-        // Jangan timpa jam lama yang valid dengan 00:00:00 kecuali memang jam lama kosong/00:00:00
         if (
           shouldPreserveTime &&
           timeFromDateStr === '00:00:00' &&
@@ -951,11 +909,12 @@ export const transactionService = {
 
   async updateTransactionsOrder(items: { id: string; display_order: number }[]): Promise<void> {
     if (!isSupabaseConfigured) return;
+    const effectiveUserId = resolveEffectiveUserId();
     const promises = items.map(item => {
       if (!isUuidFormat(item.id)) return Promise.resolve({ error: null });
       return supabase
         .from('transactions')
-        .update({ display_order: item.display_order })
+        .update({ display_order: item.display_order, user_id: effectiveUserId })
         .eq('id', item.id);
     });
     const results = await Promise.all(promises);
@@ -978,35 +937,31 @@ export const transactionService = {
     }
 
     const cleanId = id.trim();
-    const cleanProjectId = scope?.project_id && isUuidFormat(scope.project_id) ? scope.project_id.trim() : null;
+    const effectiveUserId = resolveEffectiveUserId(scope?.user_id);
     const cleanWalletId = scope?.wallet_id && isUuidFormat(scope.wallet_id) ? scope.wallet_id.trim() : null;
-
-    if (cleanProjectId) {
-      const { data, error } = await supabase
-        .from('transactions')
-        .delete()
-        .eq('id', cleanId)
-        .eq('project_id', cleanProjectId)
-        .select('id');
-      if (error) {
-        console.error('Error deleting transaction (project scoped):', error);
-        throw error;
-      }
-      if (Array.isArray(data) && data.length > 0) {
-        return;
-      }
-    }
 
     if (cleanWalletId) {
       const { data, error } = await supabase
         .from('transactions')
         .delete()
         .eq('id', cleanId)
+        .eq('user_id', effectiveUserId)
         .eq('wallet_id', cleanWalletId)
         .select('id');
       if (!error && Array.isArray(data) && data.length > 0) {
         return;
       }
+    }
+
+    const { data: userScopedData, error: userScopedErr } = await supabase
+      .from('transactions')
+      .delete()
+      .eq('id', cleanId)
+      .eq('user_id', effectiveUserId)
+      .select('id');
+
+    if (!userScopedErr && Array.isArray(userScopedData) && userScopedData.length > 0) {
+      return;
     }
 
     const { error } = await supabase
@@ -1021,7 +976,7 @@ export const transactionService = {
   }
 };
 
-export function mapSupabaseTransactionToApp(st: SupabaseTransaction): Transaction {
+export function mapSupabaseTransactionToApp(st: SupabaseTransaction, fallbackProjectId?: string): Transaction {
   let type: 'DANA_MASUK' | 'PENGELUARAN' | 'UPAH_TUKANG' = 'PENGELUARAN';
   const rawType = (st.transaction_type || st.type || '').toString().toUpperCase();
   if (rawType === 'INCOME' || rawType === 'DANA_MASUK' || rawType === 'MASUK') {
@@ -1051,7 +1006,7 @@ export function mapSupabaseTransactionToApp(st: SupabaseTransaction): Transactio
 
   return {
     id: st.id,
-    projectId: st.project_id,
+    projectId: st.project_id || fallbackProjectId || '',
     type: type,
     date: normalizedIsoDate,
     amount: Number(st.amount) || 0,
@@ -1067,5 +1022,3 @@ export function mapSupabaseTransactionToApp(st: SupabaseTransaction): Transactio
     createdAt: st.created_at
   };
 }
-
-

@@ -360,8 +360,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const loadCashSummary = useCallback(async (projectId: string, walletId?: string | null) => {
     if (!isSupabaseConfigured || !projectId) return;
     try {
+      const currentUser = currentUserRef.current;
+      const effectiveUserId = (currentUser?.id && isUuidFormat(currentUser.id))
+        ? currentUser.id
+        : MANDOR_PAUJI_UID;
       const resolvedWalletId = await transactionService.resolveProjectWalletId(projectId, walletId);
-      const summary = await transactionService.getCashSummary(projectId, resolvedWalletId);
+      const summary = await transactionService.getCashSummary(projectId, resolvedWalletId, effectiveUserId);
       setState(prev => {
         if (
           prev.cashSummary?.projectId === summary?.projectId &&
@@ -387,12 +391,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const loadNotifications = useCallback(async (projectId: string) => {
     if (!isSupabaseConfigured || !projectId || !isUuidFormat(projectId)) return;
     try {
-      const { data, error } = await supabase
+      const currentUser = currentUserRef.current;
+      const effectiveUserId = (currentUser?.id && isUuidFormat(currentUser.id))
+        ? currentUser.id
+        : MANDOR_PAUJI_UID;
+
+      let { data, error } = await supabase
         .from('notifications')
         .select('*')
         .eq('project_id', projectId)
         .order('created_at', { ascending: false })
         .limit(50);
+
+      if (error && (error.code === '42703' || error.code === 'PGRST204' || String(error.message || '').includes('project_id'))) {
+        ({ data, error } = await supabase
+          .from('notifications')
+          .select('*')
+          .eq('user_id', effectiveUserId)
+          .order('created_at', { ascending: false })
+          .limit(50));
+      }
 
       if (error) {
         if (error.code === '42P01' || error.code === 'PGRST205') {
@@ -429,16 +447,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const loadTransactions = useCallback(async (projectId: string, preferredWalletId?: string | null) => {
     if (!isSupabaseConfigured || !projectId) return;
     try {
+      const currentUser = currentUserRef.current;
+      const effectiveUserId = (currentUser?.id && isUuidFormat(currentUser.id))
+        ? currentUser.id
+        : MANDOR_PAUJI_UID;
       const explicitWalletId = await transactionService.resolveProjectWalletId(projectId, preferredWalletId);
       const [data, rawTransfers, rawWallets] = await Promise.all([
-        transactionService.getTransactions(projectId, explicitWalletId),
-        transactionService.getWalletTransfers(projectId, explicitWalletId),
+        transactionService.getTransactions(projectId, explicitWalletId, effectiveUserId),
+        transactionService.getWalletTransfers(projectId, explicitWalletId, effectiveUserId),
         transactionService.getWallets(projectId)
       ]);
-      const mapped = data.map(mapSupabaseTransactionToApp);
+      const mapped = data.map(st => mapSupabaseTransactionToApp(st, projectId));
       const mappedTransfers: WalletTransfer[] = rawTransfers.map(tr => ({
         id: tr.id,
-        projectId: tr.project_id ?? null,
+        projectId: tr.project_id ?? projectId,
         fromWalletId: tr.from_wallet_id ?? null,
         toWalletId: tr.to_wallet_id ?? null,
         amount: Number(tr.amount) || 0,
@@ -456,7 +478,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }));
 
       const matchedWalletId = explicitWalletId || mappedWallets[0]?.id || null;
-      const summary = await transactionService.getCashSummary(projectId, matchedWalletId);
+      const summary = await transactionService.getCashSummary(projectId, matchedWalletId, effectiveUserId);
 
       setState(prev => {
         const sameTx =
@@ -578,19 +600,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const currentUser = currentUserRef.current;
       const activeProjectId = activeProjectIdRef.current;
 
-      const mandorUuid = await getMandorUuid(currentUser?.name);
+      const mandorUuid =
+        (currentUser?.id && isUuidFormat(currentUser.id))
+          ? currentUser.id
+          : ((await getMandorUuid(currentUser?.username || currentUser?.name)) || MANDOR_PAUJI_UID);
       const [data, projectWalletsList] = await Promise.all([
         projectService.getProjects(mandorUuid),
-        projectService.getProjectWallets()
+        projectService.getProjectWallets(undefined, mandorUuid)
       ]);
-      if (projectService.isProjectsTableMissing()) {
-        setState(prev =>
-          prev.projects.length > 0
-            ? prev
-            : { ...prev, projects: [], projectWallets: [], activeProjectId: null }
-        );
-        return;
-      }
+
       const storedActiveId = localStorage.getItem(ACTIVE_PROJECT_KEY);
       const pwByProjectId = new Map(
         projectWalletsList.map(pw => [pw.project_id, pw])
@@ -635,11 +653,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ]);
       }
     } catch (err: any) {
-      if (err?.code === 'PGRST205' || err?.code === '42P01') {
-        console.warn('[DATAKU] Tabel public.projects belum tersedia di schema cache Supabase.');
-        return;
-      }
-      console.error('Error loading projects from Supabase:', err);
+      console.error('Error loading projects from dataku_project_wallets:', err);
     }
   }, [loadTransactions, loadMaterials, loadMaterialLogs, loadDailyReports, loadNotifications, loadWorkers]);
 
@@ -702,9 +716,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const channel = supabase
       .channel('dataku_realtime_sync_all')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, () => {
-        loadProjects();
-      })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'dataku_project_wallets' }, () => {
         if (activeProjectIdRef.current) {
           refreshProjectState(activeProjectIdRef.current);
@@ -713,13 +724,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'transactions' }, () => {
-        if (activeProjectIdRef.current) {
-          refreshProjectState(activeProjectIdRef.current);
-        } else {
-          loadProjects();
-        }
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'wallets' }, () => {
         if (activeProjectIdRef.current) {
           refreshProjectState(activeProjectIdRef.current);
         } else {
@@ -1294,7 +1298,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           // Cegah transaksi ganda jika trigger DB sudah membuat pengeluaran pembelian barang
           const existingByRef = await transactionService.findTransactionByReference(
             activeProjId,
-            createdMatLog.id
+            createdMatLog.id,
+            resolvedWalletId,
+            mandorUuid
           );
           const existingByTrigger = existingByRef
             ? existingByRef
@@ -1303,7 +1309,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 recipientName,
                 totalCost,
                 txTimestamp,
-                beforeInsertIso
+                beforeInsertIso,
+                resolvedWalletId,
+                mandorUuid
               );
 
           if (!existingByTrigger) {
@@ -1591,7 +1599,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // Cegah transaksi ganda: cek apakah trigger DB atau retry sudah membuat row di transactions
         const existingByRef = await transactionService.findTransactionByReference(
           activeProjId,
-          createdPayment.id
+          createdPayment.id,
+          resolvedWalletId,
+          mandorUuid
         );
         const existingByTrigger = existingByRef
           ? existingByRef
@@ -1600,7 +1610,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               worker.name,
               normalizedAmount,
               paymentTimestamp,
-              beforeInsertIso
+              beforeInsertIso,
+              resolvedWalletId,
+              mandorUuid
             );
 
         if (!existingByTrigger) {
@@ -2148,8 +2160,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             receipt_attachment_id: updatedWorker.attachmentUrl !== undefined ? updatedWorker.attachmentUrl : matchedPayment.receipt_attachment_id
           });
         } else if (updatedWorker.paymentDate || updatedWorker.status === 'LUNAS' || updatedWorker.status === 'SEBAGIAN') {
+          let mandorUuid = state.currentUser?.id;
+          if (!mandorUuid || !isUuidFormat(mandorUuid)) {
+            mandorUuid = (await getMandorUuid(state.currentUser?.username || state.currentUser?.name)) || MANDOR_PAUJI_UID;
+          }
           await workerService.createWorkerPayment({
             project_id: updatedWorker.projectId,
+            user_id: mandorUuid,
             week_id: targetWeekId || null,
             week_worker_id: updatedWorker.id,
             worker_id: updatedWorker.masterWorkerId || '',
@@ -2169,11 +2186,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
         }
 
-        await Promise.all([
-          loadProjects(),
-          loadWorkers(),
-          state.activeProjectId ? loadTransactions(state.activeProjectId) : Promise.resolve()
-        ]);
+        if (state.activeProjectId) {
+          await refreshProjectState(state.activeProjectId, { includeWorkers: true });
+        } else {
+          await Promise.all([loadProjects(), loadWorkers()]);
+        }
       } else {
         setState(prev => ({
           ...prev,
