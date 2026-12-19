@@ -109,6 +109,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [masterWorkers, setMasterWorkers] = useState<MasterWorker[]>([]);
   const [identityConfig, setIdentityConfig] = useState<AppIdentityConfig>(() => identityService.loadConfig());
   const [printSettings, setPrintSettings] = useState<any>(() => printSettingsService.loadSettings());
+  const payingWorkersRef = React.useRef<Set<string>>(new Set());
 
   // Method to apply settings received from DB (or Realtime) into React state & localStorage
   const applySettingsToState = useCallback((dbRow: any) => {
@@ -461,6 +462,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         loadProjects();
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'transactions' }, () => {
+        loadProjects();
+        if (activeProjectIdRef.current) loadTransactions(activeProjectIdRef.current);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'wallet_transfers' }, () => {
+        loadProjects();
+        if (activeProjectIdRef.current) loadTransactions(activeProjectIdRef.current);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'funds' }, () => {
+        loadProjects();
         if (activeProjectIdRef.current) loadTransactions(activeProjectIdRef.current);
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'materials' }, () => {
@@ -483,6 +493,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'dataku_worker_payments' }, () => {
         loadWorkers();
+        loadProjects();
         if (activeProjectIdRef.current) loadTransactions(activeProjectIdRef.current);
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'dataku_project_weeks' }, () => {
@@ -652,9 +663,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     try {
       if (isSupabaseConfigured) {
+        const activeProj = state.projects.find(p => p.id === activeProjId);
         await transactionService.createTransaction({
           project_id: activeProjId,
-          type: 'income',
+          wallet_id: activeProj?.walletId ?? null,
+          transaction_type: 'income',
           category: tx.category || 'Dana Masuk',
           amount: Number(tx.amount) || 0,
           recipient: tx.sourceOrRecipient || 'Pemilik Proyek',
@@ -669,7 +682,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             amount: Number(tx.amount) || 0,
             source: tx.sourceOrRecipient || 'Pemilik Proyek',
             payment_method: tx.paymentMethod || 'Kas Tunai',
-            transaction_date: tx.date || new Date().toISOString(),
+            transaction_date: (tx.date || new Date().toISOString()).substring(0, 10),
             description: tx.notes || '',
             created_by: mandorUuid
           });
@@ -677,7 +690,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           console.warn('Optional fund record insert notice:', fErr);
         }
 
-        await loadTransactions(activeProjId);
+        await Promise.all([
+          loadProjects(),
+          loadTransactions(activeProjId)
+        ]);
       } else {
         const newTx: Transaction = {
           id: `TX-${Date.now().toString().slice(-5)}`,
@@ -733,9 +749,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     try {
       if (isSupabaseConfigured) {
+        const activeProj = state.projects.find(p => p.id === activeProjId);
         await transactionService.createTransaction({
           project_id: activeProjId,
-          type: 'expense',
+          wallet_id: activeProj?.walletId ?? null,
+          transaction_type: 'expense',
           category: tx.category || 'Pengeluaran',
           amount: Number(tx.amount) || 0,
           recipient: tx.sourceOrRecipient || 'Penerima',
@@ -744,7 +762,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           created_by: mandorUuid
         });
 
-        await loadTransactions(activeProjId);
+        await Promise.all([
+          loadProjects(),
+          loadTransactions(activeProjId)
+        ]);
       } else {
         const newTx: Transaction = {
           id: `TX-${Date.now().toString().slice(-5)}`,
@@ -835,9 +856,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
 
         if (log.payWithProjectFunds && log.amount > 0 && log.pricePerUnit > 0) {
+          const activeProj = state.projects.find(p => p.id === activeProjId);
           await transactionService.createTransaction({
             project_id: activeProjId,
-            type: 'expense',
+            wallet_id: activeProj?.walletId ?? null,
+            transaction_type: 'expense',
             category: 'Material',
             amount: Number(log.amount) * Number(log.pricePerUnit),
             recipient: log.supplier || 'Toko Material',
@@ -848,6 +871,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         await Promise.all([
+          loadProjects(),
           loadMaterials(activeProjId),
           loadMaterialLogs(activeProjId),
           loadTransactions(activeProjId)
@@ -1034,8 +1058,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       newStatus = 'SEBAGIAN';
     }
 
+    const lockKey = `${activeProjId}:${workerId}`;
+    if (payingWorkersRef.current.has(lockKey)) {
+      return;
+    }
+    payingWorkersRef.current.add(lockKey);
+
     try {
       if (isSupabaseConfigured) {
+        const activeProj = state.projects.find(p => p.id === activeProjId);
         const weeks = await projectWeekService.ensureProjectWeeks(activeProjId);
         const targetWeekNum = worker.weekNumber || 2;
         let matchedWeek = weeks.find(w => w.week_number === targetWeekNum);
@@ -1047,14 +1078,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         const weekId = matchedWeek.id;
+        const paymentTimestamp = dateStr || new Date().toISOString();
+        const beforeInsertIso = new Date(Date.now() - 5000).toISOString();
 
-        await workerService.createWorkerPayment({
+        const createdPayment = await workerService.createWorkerPayment({
           project_id: activeProjId,
           week_id: weekId,
           week_worker_id: worker.id,
           worker_id: worker.masterWorkerId || worker.id,
           amount: Number(amountPaid) || 0,
-          payment_date: dateStr || new Date().toISOString(), // Modified for exact time
+          payment_date: paymentTimestamp,
           payment_method: method || 'Kas Tunai',
           notes: `Pembayaran Upah untuk ${worker.name} (${worker.position})`
         });
@@ -1063,18 +1096,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           payment_status: newStatus
         });
 
-        await transactionService.createTransaction({
-          project_id: activeProjId,
-          type: 'expense',
-          category: 'Upah Tukang',
-          amount: Number(amountPaid) || 0,
-          recipient: worker.name,
-          description: `Pembayaran Upah untuk ${worker.name} (${worker.position})`,
-          transaction_date: dateStr || new Date().toISOString(), // Modified for exact time
-          created_by: mandorUuid
-        });
+        // Cegah transaksi ganda: cek apakah trigger DB atau retry sudah membuat row di transactions
+        const existingByRef = await transactionService.findTransactionByReference(
+          activeProjId,
+          createdPayment.id
+        );
+        const existingByTrigger = existingByRef
+          ? existingByRef
+          : await transactionService.findRecentWageTransaction(
+              activeProjId,
+              worker.name,
+              Number(amountPaid) || 0,
+              paymentTimestamp,
+              beforeInsertIso
+            );
+
+        if (!existingByTrigger) {
+          await transactionService.createTransaction({
+            project_id: activeProjId,
+            wallet_id: activeProj?.walletId ?? null,
+            transaction_type: 'expense',
+            category: 'Upah Tukang',
+            amount: Number(amountPaid) || 0,
+            recipient: worker.name,
+            description: `Pembayaran Upah untuk ${worker.name} (${worker.position})`,
+            transaction_date: paymentTimestamp,
+            reference_id: createdPayment.id,
+            created_by: mandorUuid
+          });
+        }
 
         await Promise.all([
+          loadProjects(),
           loadWorkers(),
           loadTransactions(activeProjId)
         ]);
@@ -1090,6 +1143,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       console.error(`[DATAKU ERROR] Gagal mencatat pembayaran (Fitur: Akses Cepat - Bayar Upah, Tabel: worker_payments/transactions, ProjectID: ${activeProjId}, MandorID: ${mandorUuid}, Operasi: createWorkerPayment/updateWeekWorker/createTransaction)`, err);
       triggerNotification(`Gagal mencatat pembayaran: ${err.message || 'Error'}`, 'ALERT');
       throw err;
+    } finally {
+      payingWorkersRef.current.delete(lockKey);
     }
   };
 
@@ -1238,8 +1293,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const deleteTransaction = async (id: string) => {
     try {
       if (isSupabaseConfigured) {
-        const { error } = await supabase.from('transactions').delete().eq('id', id);
-        if (error) throw error;
+        await transactionService.deleteTransaction(id);
         if (state.activeProjectId) {
           // Normalisasi display_order transaksi yang tersisa
           const remainingData = await transactionService.getTransactions(state.activeProjectId);
@@ -1250,7 +1304,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (updates.length > 0) {
             await transactionService.updateTransactionsOrder(updates);
           }
-          await loadTransactions(state.activeProjectId);
+          await Promise.all([
+            loadProjects(),
+            loadTransactions(state.activeProjectId)
+          ]);
+        } else {
+          await loadProjects();
         }
       } else {
         setState(prev => {
@@ -1314,17 +1373,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         else if (tx.type === 'UPAH_TUKANG') dbType = 'expense';
 
         await transactionService.updateTransaction(tx.id, {
+          wallet_id: tx.walletId,
           category: tx.category,
           amount: tx.amount !== undefined ? Number(tx.amount) : undefined,
           recipient: tx.sourceOrRecipient,
           description: tx.notes,
           transaction_date: tx.date,
-          transaction_type: dbType
+          transaction_time: tx.transactionTime,
+          transaction_type: dbType,
+          preserveTime: true
         });
 
-        if (state.activeProjectId) {
-          await loadTransactions(state.activeProjectId);
-        }
+        await Promise.all([
+          loadProjects(),
+          state.activeProjectId ? loadTransactions(state.activeProjectId) : Promise.resolve()
+        ]);
       } else {
         setState(prev => ({
           ...prev,
@@ -1529,8 +1592,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await workerService.updateWeekWorker(updatedWorker.id, weekWorkerPayload);
 
         const existingPayments = await workerService.getWorkerPayments(updatedWorker.projectId);
-        const matchedPayment = existingPayments.find(
-          p => p.week_worker_id === updatedWorker.id || (updatedWorker.masterWorkerId && p.worker_id === updatedWorker.masterWorkerId && p.project_id === updatedWorker.projectId)
+        const matchedPayment = existingPayments.find(p =>
+          p.week_worker_id
+            ? p.week_worker_id === updatedWorker.id
+            : Boolean(updatedWorker.masterWorkerId && p.worker_id === updatedWorker.masterWorkerId && p.project_id === updatedWorker.projectId)
         );
 
         const netWages = (updatedWorker.daysWorked * updatedWorker.dailyRate) + (updatedWorker.bonus || 0) - (updatedWorker.potongan || 0);
@@ -1564,7 +1629,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
         }
 
-        await loadWorkers();
+        await Promise.all([
+          loadProjects(),
+          loadWorkers(),
+          state.activeProjectId ? loadTransactions(state.activeProjectId) : Promise.resolve()
+        ]);
       } else {
         setState(prev => ({
           ...prev,

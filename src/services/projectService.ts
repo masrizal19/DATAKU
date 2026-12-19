@@ -11,6 +11,7 @@ export interface CreateProjectPayload {
   budget: number;
   description: string;
   status?: string;
+  wallet_id?: string | null;
   created_by?: string;
 }
 
@@ -23,6 +24,7 @@ export interface UpdateProjectPayload {
   budget?: number;
   description?: string;
   status?: string;
+  wallet_id?: string | null;
 }
 
 export function mapSupabaseProjectToProject(sp: SupabaseProject, activeProjectId: string | null): Project {
@@ -33,10 +35,11 @@ export function mapSupabaseProjectToProject(sp: SupabaseProject, activeProjectId
     location: sp.location || '',
     startDate: sp.start_date || '',
     targetDate: sp.target_date || '',
-    budget: Number(sp.budget) || 0,
+    budget: Math.max(0, Number(sp.budget) || 0),
     notes: sp.description || '',
     isArchived: sp.status === 'archived',
     isActive: sp.id === activeProjectId,
+    walletId: sp.wallet_id ?? null,
     createdBy: sp.created_by,
     createdAt: sp.created_at,
     updatedAt: sp.updated_at
@@ -79,6 +82,9 @@ export const projectService = {
       .single();
 
     if (error) {
+      if (error.code === 'PGRST116') {
+        return null;
+      }
       console.error('Gagal mengambil detail proyek:', {
         code: error.code,
         message: error.message
@@ -108,6 +114,9 @@ export const projectService = {
     if (payload.created_by && isUUID(payload.created_by)) {
       insertData.created_by = payload.created_by.trim();
     }
+    if (payload.wallet_id && isUUID(payload.wallet_id)) {
+      insertData.wallet_id = payload.wallet_id.trim();
+    }
 
     const { data, error } = await supabase
       .from('projects')
@@ -116,6 +125,16 @@ export const projectService = {
       .single();
 
     if (error) {
+      if ((error.code === '42703' || error.message?.includes('wallet_id')) && 'wallet_id' in insertData) {
+        const { wallet_id, ...fallbackData } = insertData;
+        const { data: fbData, error: fbError } = await supabase
+          .from('projects')
+          .insert(fallbackData)
+          .select()
+          .single();
+        if (fbError) throw fbError;
+        return fbData;
+      }
       console.error('Gagal menambahkan proyek ke public.projects:', {
         code: error.code,
         message: error.message
@@ -134,6 +153,9 @@ export const projectService = {
       ...updates,
       updated_at: new Date().toISOString()
     };
+    if (updates.budget !== undefined) {
+      updateData.budget = Math.max(0, Number(updates.budget) || 0);
+    }
 
     const { data, error } = await supabase
       .from('projects')
@@ -143,6 +165,17 @@ export const projectService = {
       .single();
 
     if (error) {
+      if ((error.code === '42703' || error.message?.includes('wallet_id')) && 'wallet_id' in updateData) {
+        const { wallet_id, ...fallbackData } = updateData;
+        const { data: fbData, error: fbError } = await supabase
+          .from('projects')
+          .update(fallbackData)
+          .eq('id', id)
+          .select()
+          .single();
+        if (fbError) throw fbError;
+        return fbData;
+      }
       console.error('Gagal memperbarui proyek di public.projects:', {
         code: error.code,
         message: error.message

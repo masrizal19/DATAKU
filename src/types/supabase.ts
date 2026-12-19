@@ -20,6 +20,7 @@ export interface SupabaseProject {
   budget: number;
   description: string;
   status: 'active' | 'completed' | 'archived';
+  wallet_id?: string | null;
   created_by?: string;
   created_at?: string;
   updated_at?: string;
@@ -40,6 +41,7 @@ export interface SupabaseFund {
 export interface SupabaseTransaction {
   id: string;
   project_id: string;
+  wallet_id?: string | null;
   transaction_type: 'income' | 'expense' | string;
   type?: string;
   category: string;
@@ -49,8 +51,25 @@ export interface SupabaseTransaction {
   transaction_date: string;
   transaction_time?: string;
   transaction_at?: string;
-  reference_id?: string;
+  reference_id?: string | null;
   display_order?: number;
+  created_by?: string;
+  mandor_id?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface SupabaseWalletTransfer {
+  id: string;
+  project_id?: string | null;
+  from_wallet_id?: string | null;
+  to_wallet_id?: string | null;
+  amount: number;
+  transaction_date?: string;
+  transaction_time?: string;
+  transfer_date?: string;
+  transfer_time?: string;
+  description?: string | null;
   created_by?: string;
   created_at?: string;
   updated_at?: string;

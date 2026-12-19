@@ -8,7 +8,7 @@ import { useApp } from '../context/AppContext';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { Card, Button, Badge, Modal, Input, TextArea, Select } from '../components/Common';
 import { formatRupiah, formatTanggal, formatTanggalWaktu } from '../utils/format';
-import { combineDateTime, getJakartaTimeInputString, getTransactionPeriodMetadata } from '../utils/datetime';
+import { combineDateTime, getJakartaDateString, getJakartaTimeInputString, getTransactionPeriodMetadata } from '../utils/datetime';
 import { ProjectCalculator } from '../components/Calculator';
 import {
   TrendingUp,
@@ -154,7 +154,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const saldoProyek = totalDanaMasuk - totalPengeluaran;
 
   // Budget calculations
-  const budgetTerpakaiPersen = Math.min(100, Math.round((totalPengeluaran / activeProj.budget) * 1000) / 10);
+  const budgetTerpakaiPersen = activeProj.budget > 0
+    ? Math.min(100, Math.round((totalPengeluaran / activeProj.budget) * 1000) / 10)
+    : 0;
 
   // Today daily report check
   const todayStr = new Date().toISOString().substring(0, 10);
@@ -1182,18 +1184,19 @@ export const FinanceView: React.FC = () => {
     setEditCategory(tx.category);
     setEditRecipient(tx.sourceOrRecipient);
     setEditNotes(tx.notes || '');
-    
-    const isoDateStr = tx.date;
-    if (isoDateStr && isoDateStr.includes('T')) {
-      const parts = isoDateStr.split('T');
-      setEditDate(parts[0]);
-      const timePart = parts[1].substring(0, 5); // HH:MM
-      setEditTime(timePart);
+
+    const rawDate = tx.date || '';
+    if (tx.transactionTime && /^\d{2}:\d{2}/.test(tx.transactionTime)) {
+      setEditDate(rawDate ? getJakartaDateString(rawDate) : getJakartaDateString());
+      setEditTime(tx.transactionTime.substring(0, 5));
+    } else if (rawDate && rawDate.includes('T')) {
+      setEditDate(getJakartaDateString(rawDate));
+      setEditTime(getJakartaTimeInputString(rawDate));
     } else {
-      setEditDate(isoDateStr || '');
+      setEditDate(rawDate || getJakartaDateString());
       setEditTime(getJakartaTimeInputString());
     }
-    
+
     setEditType(tx.type);
     setShowEditModal(true);
   };
@@ -1203,13 +1206,21 @@ export const FinanceView: React.FC = () => {
     if (!editingTx) return;
     setIsUpdatingTx(true);
     try {
+      const preservedSeconds =
+        editingTx.transactionTime &&
+        editingTx.transactionTime.substring(0, 5) === editTime
+          ? editingTx.transactionTime
+          : `${editTime}:00`;
+
       await updateTransaction({
         id: editingTx.id,
+        walletId: editingTx.walletId,
         amount: Number(editAmount) || 0,
         category: editCategory,
         sourceOrRecipient: editRecipient,
         notes: editNotes,
         date: combineDateTime(editDate, editTime),
+        transactionTime: preservedSeconds,
         type: editType
       });
       setShowEditModal(false);
@@ -1226,11 +1237,14 @@ export const FinanceView: React.FC = () => {
     setShowConfirmDelete(true);
   };
 
-  const confirmDelete = () => {
+  const confirmDelete = async () => {
     if (selectedTx) {
-      deleteTransaction(selectedTx.id);
-      setShowConfirmDelete(false);
-      setSelectedTx(null);
+      try {
+        await deleteTransaction(selectedTx.id);
+      } finally {
+        setShowConfirmDelete(false);
+        setSelectedTx(null);
+      }
     }
   };
 

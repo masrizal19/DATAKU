@@ -376,6 +376,25 @@ export const workerService = {
     if (!isSupabaseConfigured) {
       throw new Error('Supabase database tidak terkonfigurasi.');
     }
+    const rawPaymentDate = payment.payment_date || new Date().toISOString();
+    const normalizedDate = rawPaymentDate.includes('T')
+      ? new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Asia/Jakarta',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit'
+        }).format(new Date(rawPaymentDate))
+      : rawPaymentDate.substring(0, 10);
+    const normalizedAt = rawPaymentDate.includes('T')
+      ? rawPaymentDate
+      : `${normalizedDate}T${new Intl.DateTimeFormat('en-GB', {
+          timeZone: 'Asia/Jakarta',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: false
+        }).format(new Date())}+07:00`;
+
     const { data, error } = await supabase
       .from('dataku_worker_payments')
       .insert({
@@ -384,8 +403,8 @@ export const workerService = {
         week_worker_id: payment.week_worker_id || null,
         worker_id: payment.worker_id,
         amount: Number(payment.amount) || 0,
-        payment_date: payment.payment_date ? payment.payment_date.substring(0, 10) : new Date().toISOString().substring(0, 10),
-      payment_at: payment.payment_date || new Date().toISOString(),
+        payment_date: normalizedDate,
+        payment_at: normalizedAt,
         payment_method: payment.payment_method || 'Kas Tunai',
         notes: payment.notes || '',
         receipt_attachment_id: payment.receipt_attachment_id || null
@@ -407,7 +426,9 @@ export const workerService = {
     const payload: any = { ...updates, updated_at: new Date().toISOString() };
     if (updates.payment_date !== undefined) {
       payload.payment_date = updates.payment_date.substring(0, 10);
-      payload.payment_at = updates.payment_date;
+      if (updates.payment_date.includes('T')) {
+        payload.payment_at = updates.payment_date;
+      }
     }
     delete payload.id;
     delete payload.created_at;
@@ -468,9 +489,12 @@ export function mapSupabaseToAppWorkers(
     const workDays = Number(ww.work_days) || 0;
     const totalWages = Number(ww.total_wage) || (workDays * dailyRate);
 
-    // Calculate total payments for this week_worker or worker in project
-    const matchingPayments = payments.filter(
-      p => p.week_worker_id === ww.id || (p.worker_id === ww.worker_id && p.project_id === ww.project_id)
+    // Calculate total payments strictly for this week_worker assignment.
+    // Fallback to worker_id + project_id only for legacy rows missing week_worker_id.
+    const matchingPayments = payments.filter(p =>
+      p.week_worker_id
+        ? p.week_worker_id === ww.id
+        : p.worker_id === ww.worker_id && p.project_id === ww.project_id
     );
     const totalPaid = matchingPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
 

@@ -25,6 +25,7 @@ export interface Project {
   notes: string;
   isArchived: boolean;
   isActive: boolean;
+  walletId?: string | null;
   createdBy?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -45,6 +46,9 @@ export interface Transaction {
   photos: string[];
   status?: 'BELUM_DIBAYAR' | 'SEBAGIAN' | 'LUNAS'; // Khusus upah
   displayOrder?: number;
+  walletId?: string | null;
+  transactionTime?: string;
+  referenceId?: string | null;
   createdAt?: string;
 }
 

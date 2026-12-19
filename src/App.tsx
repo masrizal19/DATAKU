@@ -531,8 +531,8 @@ const MainAppContent: React.FC = () => {
         {activeSheet === 'upah_tukang' && (
           <UpahForm
             workers={state.workers.filter(w => w.projectId === state.activeProjectId)}
-            onSubmit={(workerId, amount, method) => {
-              payWorker(workerId, amount, method);
+            onSubmit={(workerId, amount, method, dateStr) => {
+              payWorker(workerId, amount, method, dateStr);
               setActiveSheet(null);
             }}
             onCancel={() => setActiveSheet(null)}
