@@ -128,8 +128,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   setTab,
   onEditProject
 }) => {
-  const { state, archiveProject } = useApp();
-  const activeProj = state.projects.find(p => p.id === state.activeProjectId);
+  const { state, archiveProject, refreshProjects } = useApp();
+  const activeProj =
+    state.projects.find(p => p.id === state.activeProjectId) ||
+    state.projects.find(p => !p.isArchived) ||
+    state.projects[0];
 
   if (!activeProj) {
     return (
@@ -138,12 +141,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           🚧
         </div>
         <h3 className="text-xl font-chunky text-[#0F172A] uppercase mb-2">Belum Ada Proyek Aktif</h3>
-        <p className="text-xs text-[#64748B] font-bold max-w-sm mb-6 uppercase">
+        <p className="text-xs text-[#64748B] font-bold max-w-sm mb-4 uppercase">
           Anda perlu membuat atau memilih proyek aktif terlebih dahulu untuk mulai mencatat keuangan dan material.
         </p>
-        <Button variant="secondary" onClick={() => setTab('proyek')}>
-          <Plus className="w-4.5 h-4.5" /> Buat Proyek Baru
-        </Button>
+        {state.projectLoadError && (
+          <div className="mb-5 max-w-md w-full p-3 bg-amber-50 border-2 border-[#0F172A] rounded-xl text-[11px] font-bold text-[#92400E] text-left">
+            <span className="block font-black uppercase text-[#0F172A] mb-0.5">Info Diagnostik Database:</span>
+            {state.projectLoadError}
+          </div>
+        )}
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <Button variant="ghost" onClick={() => refreshProjects()}>
+            Muat Ulang Proyek
+          </Button>
+          <Button variant="secondary" onClick={() => setTab('proyek')}>
+            <Plus className="w-4.5 h-4.5" /> Buat Proyek Baru
+          </Button>
+        </div>
       </div>
     );
   }
@@ -3149,7 +3163,7 @@ interface ProjectListViewProps {
 }
 
 export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjectClick }) => {
-  const { state, setActiveProject, archiveProject, updateProject, deleteProject } = useApp();
+  const { state, setActiveProject, archiveProject, updateProject, deleteProject, refreshProjects } = useApp();
 
   // Deletion state
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -3332,9 +3346,20 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
             <Briefcase className="w-10 h-10 text-[#64748B] mx-auto opacity-40 mb-3" />
             <h3 className="text-base font-chunky text-[#0F172A] uppercase mb-1">Belum Ada Proyek Terdaftar</h3>
             <p className="text-[10px] text-[#94A3B8] font-bold uppercase mb-4">Mulai bangun karir Mandor dengan mendaftarkan proyek pertama Anda.</p>
-            <Button variant="secondary" onClick={onCreateProjectClick}>
-              + Buat Proyek Baru
-            </Button>
+            {state.projectLoadError && (
+              <div className="mb-4 max-w-md mx-auto p-3 bg-amber-50 border-2 border-[#0F172A] rounded-xl text-[11px] font-bold text-[#92400E] text-left">
+                <span className="block font-black uppercase text-[#0F172A] mb-0.5">Info Diagnostik Database:</span>
+                {state.projectLoadError}
+              </div>
+            )}
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <Button variant="ghost" onClick={() => refreshProjects()}>
+                Muat Ulang Proyek
+              </Button>
+              <Button variant="secondary" onClick={onCreateProjectClick}>
+                + Buat Proyek Baru
+              </Button>
+            </div>
           </div>
         )}
       </div>

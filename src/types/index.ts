@@ -229,6 +229,7 @@ export interface AppState {
   currentUser: User | null;
   projects: Project[];
   activeProjectId: string | null;
+  projectLoadError?: string | null;
   transactions: Transaction[];
   walletTransfers?: WalletTransfer[];
   wallets?: Wallet[];

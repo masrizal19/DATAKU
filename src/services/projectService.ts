@@ -159,7 +159,7 @@ function mapProjectWalletRowToSupabaseProject(
   const pwAny = pw as Record<string, any>;
   const resolvedBudget = Math.max(
     0,
-    Number(pw.budget_amount ?? pw.budget ?? meta?.budget ?? 0) || 0
+    Number(pw.budget_amount ?? pw.budget ?? pwAny.initial_budget ?? meta?.budget ?? 0) || 0
   );
   const resolvedWalletId =
     pw.wallet_id && isUUID(pw.wallet_id)
@@ -180,11 +180,21 @@ function mapProjectWalletRowToSupabaseProject(
         ? 'completed'
         : 'active';
 
+  const resolvedName = String(
+    pwAny.project_name ||
+    pwAny.name ||
+    pwAny.title ||
+    pwAny.nama_proyek ||
+    meta?.name ||
+    pwAny.wallet_name ||
+    `Proyek ${pw.project_id.slice(0, 8)}`
+  );
+
   return {
     id: pw.project_id,
-    name: String(pwAny.project_name || pwAny.name || pwAny.title || meta?.name || `Proyek ${pw.project_id.slice(0, 8)}`),
-    owner_name: String(pwAny.owner_name || meta?.owner_name || 'Pemilik Proyek'),
-    location: String(pwAny.location_text || pwAny.location || meta?.location || 'Lapangan Proyek'),
+    name: resolvedName,
+    owner_name: String(pwAny.owner_name || pwAny.owner || meta?.owner_name || 'Pemilik Proyek'),
+    location: String(pwAny.location_text || pwAny.location || pwAny.alamat || meta?.location || 'Lapangan Proyek'),
     start_date: String(pwAny.start_date || meta?.start_date || fallbackDate),
     target_date: String(pwAny.target_date || pwAny.end_date || meta?.target_date || fallbackDate),
     budget: resolvedBudget,
@@ -285,36 +295,26 @@ export const projectService = {
     }
   },
 
-  async getProjectWallets(projectIds?: string[], userId?: string | null): Promise<SupabaseProjectWallet[]> {
-    if (!isSupabaseConfigured) return [];
+  async getProjectWalletsWithDiagnostics(
+    projectIds?: string[],
+    userId?: string | null
+  ): Promise<{
+    projectWallets: SupabaseProjectWallet[];
+    errorMessage: string | null;
+    hadError: boolean;
+  }> {
+    if (!isSupabaseConfigured) {
+      return {
+        projectWallets: [],
+        errorMessage: 'Koneksi Supabase belum terkonfigurasi.',
+        hadError: true
+      };
+    }
+
     const effectiveUserId = await resolveFallbackUserId(userId);
     const validIds = (projectIds || []).filter(id => isUUID(id)).map(id => id.trim());
 
-    const runQuery = async (withUserScope: boolean) => {
-      let query = supabase.from('dataku_project_wallets').select('*');
-      if (withUserScope && isUUID(effectiveUserId)) {
-        query = query.or(`user_id.eq.${effectiveUserId},user_id.is.null`);
-      }
-      if (validIds.length > 0) {
-        query = query.in('project_id', validIds);
-      }
-      return await query;
-    };
-
-    try {
-      let { data, error } = await runQuery(true);
-      if (error && (error.code === '42703' || error.code === 'PGRST204' || String(error.message || '').includes('user_id'))) {
-        ({ data, error } = await runQuery(false));
-      }
-      if (error) {
-        if (isMissingRelationOrColumnError(error)) {
-          return [];
-        }
-        console.warn('Gagal mengambil dataku_project_wallets:', error.message);
-        return [];
-      }
-
-      const raw = (data as SupabaseProjectWallet[]) || [];
+    const normalizeRows = (raw: SupabaseProjectWallet[]): SupabaseProjectWallet[] => {
       const grouped = new Map<string, SupabaseProjectWallet[]>();
       for (const row of raw) {
         if (!row?.project_id) continue;
@@ -333,9 +333,81 @@ export const projectService = {
           new Date(a.updated_at || a.created_at || 0).getTime()
       );
       return normalized;
-    } catch {
-      return [];
+    };
+
+    const runQuery = async (scopeMode: 'user_or_null' | 'user_only' | 'all') => {
+      let query = supabase.from('dataku_project_wallets').select('*');
+      if (scopeMode === 'user_or_null' && isUUID(effectiveUserId)) {
+        query = query.or(`user_id.eq.${effectiveUserId},user_id.is.null`);
+      } else if (scopeMode === 'user_only' && isUUID(effectiveUserId)) {
+        query = query.eq('user_id', effectiveUserId);
+      }
+      if (validIds.length > 0) {
+        query = query.in('project_id', validIds);
+      }
+      return await query;
+    };
+
+    try {
+      let { data, error } = await runQuery('user_or_null');
+      let usedDiagnosticMsg: string | null = null;
+
+      if (error && (error.code === '42703' || error.code === 'PGRST204' || String(error.message || '').includes('user_id'))) {
+        console.warn('[DATAKU] Kolom user_id belum tersedia di dataku_project_wallets, mencoba query tanpa filter user_id:', error.message);
+        ({ data, error } = await runQuery('all'));
+      }
+
+      if (error) {
+        const msg = `Gagal memuat daftar proyek dari dataku_project_wallets (${error.code || 'ERR'}): ${error.message}`;
+        console.error('[DATAKU] Error fetch dataku_project_wallets:', {
+          code: error.code,
+          message: error.message,
+          details: error.details,
+          hint: error.hint,
+          userId: effectiveUserId
+        });
+        return { projectWallets: [], errorMessage: msg, hadError: true };
+      }
+
+      let rawRows = (data as SupabaseProjectWallet[]) || [];
+
+      if (rawRows.length === 0) {
+        console.error(
+          `[DATAKU] Query dataku_project_wallets dengan filter user_id = ${effectiveUserId} mengembalikan 0 baris.`
+        );
+        const fbRes = await runQuery('all');
+        if (fbRes.error) {
+          const fbMsg = `Query dataku_project_wallets untuk user_id = ${effectiveUserId} kosong dan fallback gagal: ${fbRes.error.message}`;
+          console.error('[DATAKU] Error fallback query dataku_project_wallets:', fbRes.error);
+          return { projectWallets: [], errorMessage: fbMsg, hadError: true };
+        }
+        const fbRows = (fbRes.data as SupabaseProjectWallet[]) || [];
+        if (fbRows.length > 0) {
+          console.warn(
+            `[DATAKU] Ditemukan ${fbRows.length} baris di dataku_project_wallets lewat fallback tanpa filter user_id=${effectiveUserId}.`
+          );
+          rawRows = fbRows;
+        } else {
+          usedDiagnosticMsg = `Query dataku_project_wallets (user_id = ${effectiveUserId}) mengembalikan 0 baris. Periksa RLS atau isi tabel dataku_project_wallets di Supabase.`;
+          console.error(`[DATAKU] ${usedDiagnosticMsg}`);
+        }
+      }
+
+      return {
+        projectWallets: normalizeRows(rawRows),
+        errorMessage: usedDiagnosticMsg,
+        hadError: false
+      };
+    } catch (err: any) {
+      const errMsg = `Exception saat mengambil dataku_project_wallets: ${err?.message || String(err)}`;
+      console.error('[DATAKU]', errMsg, err);
+      return { projectWallets: [], errorMessage: errMsg, hadError: true };
     }
+  },
+
+  async getProjectWallets(projectIds?: string[], userId?: string | null): Promise<SupabaseProjectWallet[]> {
+    const res = await this.getProjectWalletsWithDiagnostics(projectIds, userId);
+    return res.projectWallets;
   },
 
   async getProjectWallet(projectId: string, userId?: string | null): Promise<SupabaseProjectWallet | null> {
@@ -511,17 +583,34 @@ export const projectService = {
     return { project: mappedProject, projectWallet: syncedProjectWallet };
   },
 
-  async getProjects(mandorId?: string): Promise<SupabaseProject[]> {
+  async fetchProjectsFromWallets(mandorId?: string): Promise<{
+    projects: SupabaseProject[];
+    projectWallets: SupabaseProjectWallet[];
+    errorMessage: string | null;
+    hadError: boolean;
+  }> {
     if (!isSupabaseConfigured) {
-      console.warn('Supabase belum terkonfigurasi. Memeriksa kredensial...');
-      return [];
+      return {
+        projects: [],
+        projectWallets: [],
+        errorMessage: 'Supabase belum terkonfigurasi.',
+        hadError: true
+      };
     }
 
     const effectiveUserId = await resolveFallbackUserId(mandorId);
-    const projectWallets = await this.getProjectWallets(undefined, effectiveUserId);
-    const metaMap = readStoredProjectMetaMap();
+    const walletRes = await this.getProjectWalletsWithDiagnostics(undefined, effectiveUserId);
+    if (walletRes.hadError) {
+      return {
+        projects: [],
+        projectWallets: [],
+        errorMessage: walletRes.errorMessage,
+        hadError: true
+      };
+    }
 
-    return projectWallets.map((pw) => {
+    const metaMap = readStoredProjectMetaMap();
+    const mappedProjects = walletRes.projectWallets.map((pw) => {
       const mapped = mapProjectWalletRowToSupabaseProject(pw, metaMap[pw.project_id]);
       upsertStoredProjectMeta({
         id: mapped.id,
@@ -538,6 +627,18 @@ export const projectService = {
       });
       return mapped;
     });
+
+    return {
+      projects: mappedProjects,
+      projectWallets: walletRes.projectWallets,
+      errorMessage: walletRes.errorMessage,
+      hadError: false
+    };
+  },
+
+  async getProjects(mandorId?: string): Promise<SupabaseProject[]> {
+    const res = await this.fetchProjectsFromWallets(mandorId);
+    return res.projects;
   },
 
   async getProjectById(id: string): Promise<SupabaseProject | null> {

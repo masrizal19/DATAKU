@@ -111,6 +111,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } : null,
       projects: [],
       activeProjectId: savedActiveProject,
+      projectLoadError: null,
       transactions: [],
       walletTransfers: [],
       wallets: [],
@@ -597,11 +598,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         (currentUser?.id && isUuidFormat(currentUser.id))
           ? currentUser.id
           : ((await getMandorUuid(currentUser?.username || currentUser?.name)) || MANDOR_PAUJI_UID);
-      const [data, projectWalletsList] = await Promise.all([
-        projectService.getProjects(mandorUuid),
-        projectService.getProjectWallets(undefined, mandorUuid)
-      ]);
 
+      const res = await projectService.fetchProjectsFromWallets(mandorUuid);
+
+      if (res.hadError) {
+        console.error('[DATAKU] Gagal memuat proyek dari dataku_project_wallets:', res.errorMessage);
+        setState(prev => ({
+          ...prev,
+          projectLoadError: res.errorMessage || 'Gagal memuat daftar proyek dari database.'
+        }));
+        return;
+      }
+
+      const data = res.projects;
+      const projectWalletsList = res.projectWallets;
       const storedActiveId = localStorage.getItem(ACTIVE_PROJECT_KEY);
       const pwByProjectId = new Map(
         projectWalletsList.map(pw => [pw.project_id, pw])
@@ -610,16 +620,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const mapped = data.map(p => mapSupabaseProjectToProject(p, storedActiveId, pwByProjectId.get(p.id) || null));
 
       let nextActiveId = storedActiveId || activeProjectId;
-      const activeExists = mapped.some(p => p.id === nextActiveId && !p.isArchived);
+      const activeExists = Boolean(
+        nextActiveId && mapped.some(p => p.id === nextActiveId && !p.isArchived)
+      );
       if (!activeExists) {
-        const firstActive = mapped.find(p => !p.isArchived);
-        nextActiveId = firstActive ? firstActive.id : (mapped[0]?.id || null);
+        const firstActive = mapped.find(p => !p.isArchived) || mapped[0];
+        nextActiveId = firstActive ? firstActive.id : null;
       }
 
       if (nextActiveId) {
         localStorage.setItem(ACTIVE_PROJECT_KEY, nextActiveId);
+        activeProjectIdRef.current = nextActiveId;
       } else {
         localStorage.removeItem(ACTIVE_PROJECT_KEY);
+        activeProjectIdRef.current = null;
       }
 
       const updatedProjects = mapped.map(p => ({
@@ -631,7 +645,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...prev,
         projects: updatedProjects,
         projectWallets: projectWalletsList,
-        activeProjectId: nextActiveId
+        activeProjectId: nextActiveId,
+        projectLoadError: res.errorMessage || null
       }));
 
       if (nextActiveId) {
@@ -646,7 +661,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ]);
       }
     } catch (err: any) {
+      const msg = err?.message || 'Terjadi kesalahan saat memuat dataku_project_wallets.';
       console.error('Error loading projects from dataku_project_wallets:', err);
+      setState(prev => ({
+        ...prev,
+        projectLoadError: msg
+      }));
     }
   }, [loadTransactions, loadMaterials, loadMaterialLogs, loadDailyReports, loadNotifications, loadWorkers]);
 
@@ -700,6 +720,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   React.useEffect(() => {
     activeProjectIdRef.current = state.activeProjectId;
   }, [state.activeProjectId]);
+
+  // Safety auto-select jika daftar proyek ada namun activeProjectId kosong/tidak cocok
+  useEffect(() => {
+    if (state.projects.length === 0) return;
+    const isCurrentValid = Boolean(
+      state.activeProjectId && state.projects.some(p => p.id === state.activeProjectId)
+    );
+    if (!isCurrentValid) {
+      const firstAvailable = state.projects.find(p => !p.isArchived) || state.projects[0];
+      if (firstAvailable?.id) {
+        localStorage.setItem(ACTIVE_PROJECT_KEY, firstAvailable.id);
+        activeProjectIdRef.current = firstAvailable.id;
+        setState(prev => ({
+          ...prev,
+          activeProjectId: firstAvailable.id,
+          projects: prev.projects.map(p => ({
+            ...p,
+            isActive: p.id === firstAvailable.id
+          }))
+        }));
+      }
+    }
+  }, [state.projects, state.activeProjectId]);
 
   // Realtime listener for cross-device database changes
   useEffect(() => {
@@ -808,17 +851,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const resolvedDisplayName = resolveMandorDisplayName(authUsername, validMandorId, displayNameFromAuth);
     localStorage.setItem("dataku_display_name", resolvedDisplayName);
 
+    const nextUser: User = {
+      id: validMandorId,
+      username: authUsername,
+      displayName: resolvedDisplayName,
+      name: resolvedDisplayName,
+      photo: 'https://images.unsplash.com/photo-1560250097-0b93528c311a?w=150&auto=format&fit=crop&q=80',
+      phone: '0812-3456-7890',
+      email: 'pauji.mandor@dataku.com'
+    };
+    currentUserRef.current = nextUser;
+
     setState(prev => ({
       ...prev,
-      currentUser: {
-        id: validMandorId,
-        username: authUsername,
-        displayName: resolvedDisplayName,
-        name: resolvedDisplayName,
-        photo: 'https://images.unsplash.com/photo-1560250097-0b93528c311a?w=150&auto=format&fit=crop&q=80',
-        phone: '0812-3456-7890',
-        email: 'pauji.mandor@dataku.com'
-      }
+      currentUser: nextUser,
+      projectLoadError: null
     }));
     loadProjects();
   };
@@ -2034,6 +2081,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       currentUser: initialCurrentUser,
       projects: [],
       activeProjectId: null,
+      projectLoadError: null,
       transactions: [],
       walletTransfers: [],
       wallets: [],
