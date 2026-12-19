@@ -3,15 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * Klien HTTP terpusat untuk backend API flat cPanel (PHP + MySQL) DATAKU.
- * Default utama dan fallback selalu diarahkan ke https://api-dataku.mkverse.my.id.
+ * Default utama dan fallback selalu diarahkan ke https://api-dataku.mkverse.my.id/api.
  */
 
-export const DEFAULT_API_BASE_URL = 'https://api-dataku.mkverse.my.id';
+export const DEFAULT_API_BASE_URL = 'https://api-dataku.mkverse.my.id/api';
 const rawBaseUrl = (import.meta.env.VITE_API_BASE_URL || DEFAULT_API_BASE_URL).trim();
 export const API_BASE_URL = (rawBaseUrl || DEFAULT_API_BASE_URL).replace(/\/+$/, '');
 export const AUTH_TOKEN_KEY = 'dataku_auth_token';
 
-// Daftar endpoint flat cPanel PHP di root domain API (tanpa /api ganda)
+// Daftar endpoint flat cPanel PHP di bawah API_BASE_URL (tanpa trailing slash)
 export const API_ENDPOINTS = {
   AUTH_LOGIN: '/auth.php?action=login',
   AUTH_ACTIVATE: '/auth.php?action=activate',

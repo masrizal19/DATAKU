@@ -4,12 +4,12 @@ Aplikasi web manajemen proyek konstruksi untuk mencatat dana masuk, pengeluaran,
 
 ## Backend API cPanel (PHP + MySQL)
 
-Aplikasi terhubung langsung ke root domain API cPanel dengan default utama `https://api-dataku.mkverse.my.id` (tanpa `/api` ganda dan tanpa secret wajib).
+Aplikasi terhubung langsung ke endpoint flat cPanel dengan default utama `https://api-dataku.mkverse.my.id/api` (tanpa secret wajib).
 
 Opsional jika ingin mengarahkan ke URL API cPanel lain, atur di `.env`:
 
 ```env
-VITE_API_BASE_URL=https://api-dataku.mkverse.my.id
+VITE_API_BASE_URL=https://api-dataku.mkverse.my.id/api
 ```
 
 ### Endpoint Flat yang Digunakan

@@ -9,7 +9,7 @@ export default defineConfig(({ mode }) => {
   const apiBaseUrl = (
     process.env.VITE_API_BASE_URL ||
     env.VITE_API_BASE_URL ||
-    'https://api-dataku.mkverse.my.id'
+    'https://api-dataku.mkverse.my.id/api'
   )
     .trim()
     .replace(/\/+$/, '');
