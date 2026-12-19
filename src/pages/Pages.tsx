@@ -201,10 +201,14 @@ const ProjectWalletBudgetModal: React.FC<ProjectWalletBudgetModalProps> = ({
   const walletOptions = [
     { value: '__CREATE_NEW__', label: '+ Buat Wallet Baru Otomatis untuk Proyek Ini' },
     ...availableWallets.map((w) => {
+      const linkedProjId =
+        w.project_id ||
+        state.projectWallets?.find(pw => pw.wallet_id === w.id)?.project_id ||
+        null;
       const ownerTag =
-        w.project_id === project.id
+        linkedProjId === project.id
           ? ' (Proyek Ini)'
-          : w.project_id
+          : linkedProjId
             ? ' (Terhubung Proyek Lain)'
             : ' (Belum Terhubung)';
       return {
@@ -388,6 +392,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       : null;
   const useRpcSummary = Boolean(
     rawRpcSummary &&
+    (!activeWalletId || !rawRpcSummary.walletId || rawRpcSummary.walletId === activeWalletId) &&
     !(
       projectTxs.length > 0 &&
       rawRpcSummary.totalIncome === 0 &&
@@ -1456,6 +1461,7 @@ export const FinanceView: React.FC = () => {
       : null;
   const useRpcSummary = Boolean(
     rawRpcSummary &&
+    (!activeWalletId || !rawRpcSummary.walletId || rawRpcSummary.walletId === activeWalletId) &&
     !(
       projectTxs.length > 0 &&
       rawRpcSummary.totalIncome === 0 &&

@@ -940,7 +940,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } else {
       await Promise.all([
         loadProjects(),
-        loadNotifications(params.projectId)
+        loadNotifications(params.projectId),
+        state.activeProjectId ? loadTransactions(state.activeProjectId) : Promise.resolve()
       ]);
     }
 

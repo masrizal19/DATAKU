@@ -245,18 +245,18 @@ export const projectService = {
     }
 
     const effectiveUserId = await resolveFallbackUserId(params.user_id);
+    const walletName = params.name.trim() || 'Kas Proyek';
+    const initialBalance = Math.max(0, Number(params.initial_balance) || 0);
+
     const insertData: Record<string, any> = {
-      project_id: params.project_id.trim(),
-      name: params.name.trim() || 'Kas Proyek',
-      balance: 0,
-      initial_balance: Math.max(0, Number(params.initial_balance) || 0)
+      name: walletName,
+      balance: initialBalance
     };
     if (effectiveUserId) {
       insertData.user_id = effectiveUserId;
-      insertData.created_by = effectiveUserId;
     }
 
-    const optionalWalletCols = new Set(['project_id', 'user_id', 'created_by', 'initial_balance', 'balance']);
+    const optionalWalletCols = new Set(['user_id', 'balance', 'project_id']);
     const attemptData: Record<string, any> = { ...insertData };
     for (let attempt = 0; attempt < 6; attempt++) {
       const { data, error } = await supabase
@@ -269,6 +269,30 @@ export const projectService = {
         return data as SupabaseWallet;
       }
       if (error) {
+        const code = String(error.code || '');
+        const msg = String(error.message || '');
+
+        if (
+          code === 'PGRST205' ||
+          code === '42P01' ||
+          /could not find the table ['"]?public\.wallets['"]?/i.test(msg)
+        ) {
+          throw new Error(
+            "Tabel 'public.wallets' belum tersedia di schema cache Supabase (PGRST205). Pastikan tabel public.wallets sudah dibuat dan schema cache sudah di-reload."
+          );
+        }
+
+        // Jika kolom project_id di public.wallets bersifat NOT NULL pada skema lama, sertakan project_id lalu ulangi
+        if (code === '23502' && /"project_id"/i.test(msg) && !('project_id' in attemptData)) {
+          attemptData.project_id = params.project_id.trim();
+          continue;
+        }
+
+        // Jika kolom user_id di public.wallets bersifat NOT NULL namun user_id kosong
+        if (code === '23502' && /"user_id"/i.test(msg) && !effectiveUserId) {
+          throw new Error('User ID Mandor tidak valid untuk membuat wallet baru. Silakan login ulang.');
+        }
+
         const missingCol = getMissingColumnName(error);
         if (missingCol && optionalWalletCols.has(missingCol) && missingCol in attemptData) {
           delete attemptData[missingCol];
@@ -298,17 +322,15 @@ export const projectService = {
     const safeBudget = Math.max(0, Number(params.budget_amount) || 0);
     const cleanUserId = await resolveFallbackUserId(params.user_id);
 
-    // 1. Wajib UPSERT ke public.dataku_project_wallets terlebih dahulu & validasi hasilnya
+    // 1. Wajib UPSERT ke public.dataku_project_wallets (project_id, user_id, wallet_id, budget_amount)
     const pwPayload: Record<string, any> = {
       project_id: cleanProjectId,
       wallet_id: cleanWalletId,
       budget_amount: safeBudget,
-      budget: safeBudget,
       updated_at: new Date().toISOString()
     };
     if (cleanUserId) {
       pwPayload.user_id = cleanUserId;
-      pwPayload.created_by = cleanUserId;
     }
 
     let syncedProjectWallet: SupabaseProjectWallet | null = null;
