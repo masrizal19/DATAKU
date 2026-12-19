@@ -1,10 +1,11 @@
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { SupabaseTransaction, SupabaseWalletTransfer, SupabaseWallet } from '../types/supabase';
-import { Transaction } from '../types';
+import { Transaction, CashSummary } from '../types';
 import { isUuidFormat } from '../utils/uuid';
 
 const JAKARTA_TZ = 'Asia/Jakarta';
 const OPTIONAL_TX_COLUMNS = new Set([
+  'user_id',
   'mandor_id',
   'display_order',
   'wallet_id',
@@ -12,6 +13,14 @@ const OPTIONAL_TX_COLUMNS = new Set([
   'transaction_time',
   'transaction_at'
 ]);
+
+export function normalizeTransactionType(raw?: string | null): 'income' | 'expense' {
+  const val = String(raw || '').trim().toUpperCase();
+  if (val === 'INCOME' || val === 'DANA_MASUK' || val === 'MASUK') {
+    return 'income';
+  }
+  return 'expense';
+}
 
 function normalizeTime(raw?: string | null): string | null {
   if (!raw) return null;
@@ -309,6 +318,165 @@ export const transactionService = {
     }
   },
 
+  async resolveProjectWalletId(projectId: string, preferredWalletId?: string | null): Promise<string | null> {
+    if (preferredWalletId && isUuidFormat(preferredWalletId)) {
+      return preferredWalletId.trim();
+    }
+    if (!isSupabaseConfigured || !isUuidFormat(projectId)) {
+      return null;
+    }
+
+    const cleanProjectId = projectId.trim();
+
+    // 1. Cek public.wallets berdasarkan project_id
+    try {
+      const wallets = await this.getWallets(cleanProjectId);
+      const exactMatch = wallets.find(w => w.project_id === cleanProjectId && isUuidFormat(w.id));
+      if (exactMatch?.id) return exactMatch.id.trim();
+      if (wallets.length === 1 && isUuidFormat(wallets[0].id)) {
+        return wallets[0].id.trim();
+      }
+    } catch {
+      // continue fallback chain
+    }
+
+    // 2. Cek kolom wallet_id pada public.projects
+    try {
+      const { data: projRow, error: projErr } = await supabase
+        .from('projects')
+        .select('wallet_id')
+        .eq('id', cleanProjectId)
+        .maybeSingle();
+
+      if (!projErr && projRow?.wallet_id && isUuidFormat(projRow.wallet_id)) {
+        return projRow.wallet_id.trim();
+      }
+    } catch {
+      // continue fallback chain
+    }
+
+    // 3. Fallback ke wallet_id yang sudah dipakai transaksi proyek ini sebelumnya
+    try {
+      const { data: txRow, error: txErr } = await supabase
+        .from('transactions')
+        .select('wallet_id')
+        .eq('project_id', cleanProjectId)
+        .not('wallet_id', 'is', null)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (!txErr && txRow?.wallet_id && isUuidFormat(txRow.wallet_id)) {
+        return txRow.wallet_id.trim();
+      }
+    } catch {
+      // ignore
+    }
+
+    return null;
+  },
+
+  async getCashSummary(projectId: string, walletId?: string | null): Promise<CashSummary | null> {
+    if (!isSupabaseConfigured || !isUuidFormat(projectId)) {
+      return null;
+    }
+
+    const cleanProjectId = projectId.trim();
+    const cleanWalletId = walletId && isUuidFormat(walletId) ? walletId.trim() : null;
+
+    const paramAttempts: Record<string, any>[] = [
+      ...(cleanWalletId ? [{ p_project_id: cleanProjectId, p_wallet_id: cleanWalletId }] : []),
+      { p_project_id: cleanProjectId },
+      ...(cleanWalletId ? [{ project_id: cleanProjectId, wallet_id: cleanWalletId }] : []),
+      { project_id: cleanProjectId }
+    ];
+
+    const pickNumber = (obj: Record<string, any>, keys: string[]): number | null => {
+      for (const key of keys) {
+        if (obj[key] !== undefined && obj[key] !== null && !isNaN(Number(obj[key]))) {
+          return Number(obj[key]);
+        }
+      }
+      return null;
+    };
+
+    for (const params of paramAttempts) {
+      try {
+        const { data, error } = await supabase.rpc('get_dataku_cash_summary', params);
+        if (error) {
+          const code = String(error.code || '');
+          const msg = String(error.message || '');
+          if (code === 'PGRST202' || /could not find the function/i.test(msg)) {
+            continue;
+          }
+          if (code === '42883') {
+            continue;
+          }
+          console.warn('[transactionService] RPC get_dataku_cash_summary error:', error.message);
+          return null;
+        }
+
+        const row = Array.isArray(data) ? data[0] : data;
+        if (!row || typeof row !== 'object') {
+          return null;
+        }
+
+        const totalIncome = pickNumber(row, [
+          'total_dana_masuk',
+          'dana_masuk',
+          'total_income',
+          'income'
+        ]);
+        const totalExpense = pickNumber(row, [
+          'total_pengeluaran',
+          'pengeluaran',
+          'total_expense',
+          'expense'
+        ]);
+        const totalWages = pickNumber(row, [
+          'total_upah',
+          'total_upah_tukang',
+          'upah_tukang',
+          'total_wages',
+          'wages'
+        ]) ?? 0;
+        const explicitBalance = pickNumber(row, [
+          'sisa_saldo',
+          'saldo_kas',
+          'saldo_proyek',
+          'saldo',
+          'balance',
+          'net_balance'
+        ]);
+
+        if (totalIncome === null && totalExpense === null && explicitBalance === null) {
+          return null;
+        }
+
+        const safeIncome = totalIncome ?? 0;
+        const safeExpense = totalExpense ?? 0;
+        const safeBalance = explicitBalance !== null ? explicitBalance : (safeIncome - safeExpense);
+
+        return {
+          projectId: cleanProjectId,
+          walletId: row.wallet_id || cleanWalletId || null,
+          totalIncome: safeIncome,
+          totalExpense: safeExpense,
+          totalWages,
+          totalExpensesOnly: Math.max(0, safeExpense - totalWages),
+          balance: safeBalance,
+          source: 'rpc',
+          updatedAt: new Date().toISOString()
+        };
+      } catch (err: any) {
+        console.warn('[transactionService] get_dataku_cash_summary skipped:', err?.message || err);
+        return null;
+      }
+    }
+
+    return null;
+  },
+
   async findRecentMaterialTransaction(
     projectId: string,
     recipient: string,
@@ -347,6 +515,7 @@ export const transactionService = {
   async createTransaction(tx: {
     project_id: string;
     wallet_id?: string | null;
+    user_id?: string | null;
     type?: string;
     transaction_type?: string;
     category: string;
@@ -365,6 +534,34 @@ export const transactionService = {
     if (!isUuidFormat(tx.project_id)) {
       throw new Error('Project ID tidak valid.');
     }
+    const normalizedAmount = Number(tx.amount);
+    if (!Number.isFinite(normalizedAmount) || normalizedAmount <= 0) {
+      throw new Error('Nominal transaksi harus lebih besar dari 0.');
+    }
+
+    const cleanProjectId = tx.project_id.trim();
+
+    // Pastikan user_id terisi dari parameter eksplisit, created_by, atau sesi auth Supabase
+    let effectiveUserId: string | undefined =
+      tx.user_id && isUuidFormat(tx.user_id)
+        ? tx.user_id.trim()
+        : tx.created_by && isUuidFormat(tx.created_by)
+          ? tx.created_by.trim()
+          : undefined;
+
+    if (!effectiveUserId) {
+      try {
+        const { data: authData } = await supabase.auth.getUser();
+        if (authData?.user?.id && isUuidFormat(authData.user.id)) {
+          effectiveUserId = authData.user.id.trim();
+        }
+      } catch {
+        // ignore if using custom mandor auth
+      }
+    }
+
+    // Pastikan wallet_id proyek aktif selalu terisi jika tersedia di database
+    const resolvedWalletId = await this.resolveProjectWalletId(cleanProjectId, tx.wallet_id);
 
     // Hitung display_order otomatis jika tidak diberikan (mencari max + 1)
     let displayOrder = tx.display_order;
@@ -373,10 +570,10 @@ export const transactionService = {
         let maxQuery = supabase
           .from('transactions')
           .select('display_order')
-          .eq('project_id', tx.project_id);
+          .eq('project_id', cleanProjectId);
 
-        if (tx.created_by && isUuidFormat(tx.created_by)) {
-          maxQuery = maxQuery.eq('created_by', tx.created_by);
+        if (effectiveUserId) {
+          maxQuery = maxQuery.eq('created_by', effectiveUserId);
         }
 
         const { data, error } = await maxQuery
@@ -393,15 +590,15 @@ export const transactionService = {
       }
     }
 
-    const txType = tx.transaction_type || tx.type || 'expense';
+    const txType = normalizeTransactionType(tx.transaction_type || tx.type || 'expense');
     const datePart = extractDatePart(tx.transaction_date);
     const timePart = normalizeTime(tx.transaction_time) || extractTimePart(tx.transaction_date) || getCurrentJakartaTime();
 
     const insertData: Record<string, any> = {
-      project_id: tx.project_id.trim(),
+      project_id: cleanProjectId,
       transaction_type: txType,
       category: tx.category,
-      amount: Number(tx.amount) || 0,
+      amount: normalizedAmount,
       recipient: tx.recipient || '',
       description: tx.description || '',
       transaction_date: datePart,
@@ -411,27 +608,33 @@ export const transactionService = {
       updated_at: new Date().toISOString()
     };
 
-    if (tx.wallet_id && isUuidFormat(tx.wallet_id)) {
-      insertData.wallet_id = tx.wallet_id.trim();
+    if (resolvedWalletId) {
+      insertData.wallet_id = resolvedWalletId;
     }
     if (tx.reference_id && isUuidFormat(tx.reference_id)) {
       insertData.reference_id = tx.reference_id.trim();
     }
-    if (tx.created_by && isUuidFormat(tx.created_by)) {
-      insertData.created_by = tx.created_by.trim();
-      insertData.mandor_id = tx.created_by.trim();
+    if (effectiveUserId) {
+      insertData.user_id = effectiveUserId;
+      insertData.created_by = effectiveUserId;
+      insertData.mandor_id = effectiveUserId;
     }
 
     try {
       const attemptData: Record<string, any> = { ...insertData };
-      for (let attempt = 0; attempt < 6; attempt++) {
+      for (let attempt = 0; attempt < 8; attempt++) {
         const { data, error } = await supabase
           .from('transactions')
           .insert([attemptData])
           .select()
           .single();
 
-        if (!error) return data as SupabaseTransaction;
+        if (!error) {
+          if (!data || !data.id) {
+            throw new Error('Transaksi tidak mengembalikan data tersimpan dari database.');
+          }
+          return data as SupabaseTransaction;
+        }
 
         const missingCol = getMissingColumnName(error);
         if (missingCol && OPTIONAL_TX_COLUMNS.has(missingCol) && missingCol in attemptData) {
@@ -556,12 +759,12 @@ export const transactionService = {
     }
 
     const txType = updates.transaction_type || updates.type;
-    if (txType !== undefined) updateData.transaction_type = txType;
+    if (txType !== undefined) updateData.transaction_type = normalizeTransactionType(txType);
     if (updates.display_order !== undefined) updateData.display_order = updates.display_order;
 
     try {
       const attemptData: Record<string, any> = { ...updateData };
-      for (let attempt = 0; attempt < 6; attempt++) {
+      for (let attempt = 0; attempt < 8; attempt++) {
         const { data, error } = await supabase
           .from('transactions')
           .update(attemptData)

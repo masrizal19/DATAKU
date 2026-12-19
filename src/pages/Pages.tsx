@@ -148,18 +148,35 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     );
   }
 
-  // Calculate totals for active project (budget awal + transactions + wallet_transfers)
-  const projectTxs = state.transactions.filter(t => t.projectId === activeProj.id);
-  const {
-    totalDanaMasuk,
-    totalPengeluaran,
-    saldoProyek,
-    budgetTerpakaiPersen
-  } = computeProjectFinanceSummary(
+  // Calculate totals for active project (sinkron RPC get_dataku_cash_summary dengan fallback arus kas murni)
+  const activeWalletId = activeProj.walletId || state.wallets?.find(w => w.projectId === activeProj.id)?.id || null;
+  const txMap = new Map<string, Transaction>();
+  for (const t of state.transactions) {
+    if (t.projectId === activeProj.id || (activeWalletId && t.walletId === activeWalletId)) {
+      txMap.set(t.id, t);
+    }
+  }
+  const projectTxs = Array.from(txMap.values());
+
+  const localSummary = computeProjectFinanceSummary(
     activeProj,
     state.transactions,
     state.walletTransfers || []
   );
+  const rpcSummary =
+    state.cashSummary &&
+    state.cashSummary.projectId === activeProj.id &&
+    state.cashSummary.source === 'rpc'
+      ? state.cashSummary
+      : null;
+
+  const totalDanaMasuk = rpcSummary ? rpcSummary.totalIncome : localSummary.totalDanaMasuk;
+  const totalPengeluaran = rpcSummary ? rpcSummary.totalExpense : localSummary.totalPengeluaran;
+  const saldoProyek = rpcSummary ? rpcSummary.balance : localSummary.saldoProyek;
+  const budgetTerpakaiPersen =
+    activeProj.budget > 0
+      ? Math.min(100, Math.round((totalPengeluaran / activeProj.budget) * 1000) / 10)
+      : localSummary.budgetTerpakaiPersen;
 
   // Today daily report check
   const todayStr = new Date().toISOString().substring(0, 10);
@@ -1052,7 +1069,17 @@ export const FinanceView: React.FC = () => {
   const activeProj = state.projects.find(p => p.id === state.activeProjectId);
   const [activeFilter, setActiveFilter] = useState<'SEMUA' | 'DANA_MASUK' | 'PENGELUARAN' | 'UPAH_TUKANG'>('SEMUA');
 
-  const projectTxs = useMemo(() => state.transactions.filter(t => t.projectId === (activeProj?.id || '')), [state.transactions, activeProj?.id]);
+  const activeWalletId = activeProj?.walletId || state.wallets?.find(w => w.projectId === (activeProj?.id || ''))?.id || null;
+  const projectTxs = useMemo(() => {
+    const projId = activeProj?.id || '';
+    const map = new Map<string, Transaction>();
+    for (const t of state.transactions) {
+      if (t.projectId === projId || (activeWalletId && t.walletId === activeWalletId)) {
+        map.set(t.id, t);
+      }
+    }
+    return Array.from(map.values());
+  }, [state.transactions, activeProj?.id, activeWalletId]);
   
   // Local transactions order to allow draft drag-and-drop
   const [localTxs, setLocalTxs] = useState<Transaction[]>([]);
@@ -1160,17 +1187,23 @@ export const FinanceView: React.FC = () => {
 
   const currentReportData = buildCurrentReportData(state, activeProj.id, { periode: 'bulan' });
 
-  const {
-    totalDanaMasuk: totalDana,
-    totalPengeluaran,
-    totalWages,
-    totalExpensesOnly,
-    saldoProyek
-  } = computeProjectFinanceSummary(
+  const localSummary = computeProjectFinanceSummary(
     activeProj,
     state.transactions,
     state.walletTransfers || []
   );
+  const rpcSummary =
+    state.cashSummary &&
+    state.cashSummary.projectId === activeProj.id &&
+    state.cashSummary.source === 'rpc'
+      ? state.cashSummary
+      : null;
+
+  const totalDana = rpcSummary ? rpcSummary.totalIncome : localSummary.totalDanaMasuk;
+  const totalPengeluaran = rpcSummary ? rpcSummary.totalExpense : localSummary.totalPengeluaran;
+  const totalWages = rpcSummary ? rpcSummary.totalWages : localSummary.totalWages;
+  const totalExpensesOnly = rpcSummary ? rpcSummary.totalExpensesOnly : localSummary.totalExpensesOnly;
+  const saldoProyek = rpcSummary ? rpcSummary.balance : localSummary.saldoProyek;
 
   const filteredTxs = localTxs.filter(tx => {
     if (activeFilter === 'SEMUA') return true;

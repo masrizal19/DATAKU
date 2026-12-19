@@ -64,6 +64,7 @@ export interface SupabaseTransaction {
   transaction_at?: string;
   reference_id?: string | null;
   display_order?: number;
+  user_id?: string | null;
   created_by?: string;
   mandor_id?: string | null;
   created_at?: string;

@@ -72,6 +72,18 @@ export interface Wallet {
   updatedAt?: string;
 }
 
+export interface CashSummary {
+  projectId: string;
+  walletId?: string | null;
+  totalIncome: number;
+  totalExpense: number;
+  totalWages: number;
+  totalExpensesOnly: number;
+  balance: number;
+  source: 'rpc' | 'local';
+  updatedAt: string;
+}
+
 export type MaterialCategory =
   | 'Semen'
   | 'Pasir'
@@ -216,6 +228,7 @@ export interface AppState {
   transactions: Transaction[];
   walletTransfers?: WalletTransfer[];
   wallets?: Wallet[];
+  cashSummary?: CashSummary | null;
   materials: Material[];
   materialLogs: MaterialLog[];
   workers: Worker[];
