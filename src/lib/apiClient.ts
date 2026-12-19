@@ -137,7 +137,16 @@ export async function apiRequest<T = any>(endpoint: string, options: RequestOpti
     skipAuth = false
   } = options;
 
-  const url = buildUrl(endpoint, params);
+  const requestedMethod = method.toUpperCase() as 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  const isOverriddenMethod =
+    requestedMethod === 'PUT' || requestedMethod === 'PATCH' || requestedMethod === 'DELETE';
+  const wireMethod: 'GET' | 'POST' = requestedMethod === 'GET' ? 'GET' : 'POST';
+
+  const finalParams = isOverriddenMethod
+    ? { ...(params || {}), _method: requestedMethod }
+    : params;
+
+  const url = buildUrl(endpoint, finalParams);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -145,6 +154,10 @@ export async function apiRequest<T = any>(endpoint: string, options: RequestOpti
     Accept: 'application/json',
     ...headers
   };
+
+  if (isOverriddenMethod) {
+    reqHeaders['X-HTTP-Method-Override'] = requestedMethod;
+  }
 
   if (!skipAuth) {
     const token = getAuthToken();
@@ -155,15 +168,26 @@ export async function apiRequest<T = any>(endpoint: string, options: RequestOpti
 
   let fetchBody: BodyInit | undefined;
   if (body instanceof FormData) {
+    if (isOverriddenMethod && !body.has('_method')) {
+      body.append('_method', requestedMethod);
+    }
     fetchBody = body;
-  } else if (body !== undefined && method !== 'GET') {
+  } else if (wireMethod !== 'GET') {
     reqHeaders['Content-Type'] = 'application/json';
-    fetchBody = JSON.stringify(body);
+    if (body !== undefined && body !== null && typeof body === 'object' && !Array.isArray(body)) {
+      fetchBody = JSON.stringify(
+        isOverriddenMethod && !('_method' in body) ? { ...body, _method: requestedMethod } : body
+      );
+    } else if (body !== undefined) {
+      fetchBody = JSON.stringify(body);
+    } else if (isOverriddenMethod) {
+      fetchBody = JSON.stringify({ _method: requestedMethod });
+    }
   }
 
   try {
     const response = await fetch(url, {
-      method,
+      method: wireMethod,
       headers: reqHeaders,
       body: fetchBody,
       signal: controller.signal
