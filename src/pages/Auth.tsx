@@ -103,7 +103,7 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
     const trimmedPin = pin.trim();
 
     if (!normalizedIdentifier) {
-      setError('Username (contoh: PAUJI) atau email wajib diisi.');
+      setError('Username (contoh: FAUJI19 / PAUJI) atau email wajib diisi.');
       return;
     }
     if (!trimmedPin || trimmedPin.length < 4) {
@@ -113,34 +113,35 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
 
     setIsSubmitting(true);
     try {
-      const authPayload = {
-        identifier: normalizedIdentifier,
-        username: isEmail ? undefined : normalizedIdentifier,
-        email: isEmail ? normalizedIdentifier : undefined,
-        pin: trimmedPin,
-        password: trimmedPin
-      };
-
       const response =
         authView === 'activate'
           ? await apiClient.authActivate<any>({
-              ...authPayload,
+              identifier: normalizedIdentifier,
+              username: isEmail ? undefined : normalizedIdentifier,
+              email: isEmail ? normalizedIdentifier : undefined,
+              pin: trimmedPin,
+              password: trimmedPin,
               full_name: fullName.trim() || undefined,
               activation_code: activationCode.trim() || undefined
             })
-          : await apiClient.authLogin<any>(authPayload);
+          : await apiClient.authLogin<any>({
+              identifier: normalizedIdentifier,
+              password: trimmedPin
+            });
 
       completeAuth(response, normalizedIdentifier);
     } catch (err: any) {
       if (err instanceof ApiError) {
-        if (err.status === 401 || err.status === 403) {
+        if (err.status > 0 && err.message) {
+          setError(err.message);
+        } else if (err.status === 401 || err.status === 403) {
           setError(
             authView === 'activate'
               ? 'Kode aktivasi atau kredensial tidak valid.'
               : 'Username/email atau PIN/password salah.'
           );
         } else {
-          setError(err.message);
+          setError(err.message || 'Gagal menghubungi server API.');
         }
       } else {
         setError('Gagal menghubungi server cPanel. Periksa koneksi internet Anda.');
@@ -238,7 +239,7 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
             autoComplete="username"
             value={identifier}
             onChange={handleIdentifierChange}
-            placeholder="Contoh: PAUJI atau email@domain.com"
+            placeholder="Contoh: FAUJI19, PAUJI, atau email@domain.com"
             disabled={isSubmitting}
           />
 

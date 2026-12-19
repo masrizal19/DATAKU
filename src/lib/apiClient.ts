@@ -190,6 +190,34 @@ export async function apiRequest<T = any>(endpoint: string, options: RequestOpti
       }
     }
 
+    const formatServerError = (data: any, fallback: string): string => {
+      if (data && typeof data === 'object') {
+        const msg = typeof data.message === 'string' ? data.message.trim() : '';
+        const errText = typeof data.error === 'string' ? data.error.trim() : '';
+        const detailText =
+          typeof data.detail === 'string'
+            ? data.detail.trim()
+            : data.detail && typeof data.detail === 'object'
+            ? JSON.stringify(data.detail)
+            : '';
+
+        const primary = msg || errText;
+        if (primary && detailText && detailText !== primary) {
+          return `${primary} (${detailText})`;
+        }
+        if (primary) return primary;
+        if (detailText) return detailText;
+
+        if (typeof data.raw === 'string' && data.raw.trim()) {
+          const cleanRaw = data.raw.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+          if (cleanRaw) {
+            return cleanRaw.length > 220 ? `${cleanRaw.slice(0, 220)}...` : cleanRaw;
+          }
+        }
+      }
+      return fallback;
+    };
+
     if (!response.ok) {
       // Cegah redirect loop di dalam iframe: bersihkan sesi lokal dan arahkan ke login via state
       if (response.status === 401 && !skipAuth) {
@@ -206,15 +234,16 @@ export async function apiRequest<T = any>(endpoint: string, options: RequestOpti
         }
       }
 
-      const serverMessage =
-        (parsed && typeof parsed === 'object' && (parsed.message || parsed.error)) ||
-        `Permintaan ke server gagal (${response.status}).`;
+      const serverMessage = formatServerError(
+        parsed,
+        `Permintaan ke server gagal (HTTP ${response.status}).`
+      );
       throw new ApiError(serverMessage, response.status, String(response.status), parsed);
     }
 
     if (parsed && typeof parsed === 'object' && parsed.success === false) {
       throw new ApiError(
-        parsed.message || parsed.error || 'Server menolak permintaan.',
+        formatServerError(parsed, 'Server menolak permintaan.'),
         response.status,
         'API_REJECTED',
         parsed
