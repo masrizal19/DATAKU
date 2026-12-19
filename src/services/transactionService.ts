@@ -1,5 +1,5 @@
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
-import { SupabaseTransaction, SupabaseWalletTransfer } from '../types/supabase';
+import { SupabaseTransaction, SupabaseWalletTransfer, SupabaseWallet } from '../types/supabase';
 import { Transaction } from '../types';
 import { isUuidFormat } from '../utils/uuid';
 
@@ -263,6 +263,70 @@ export const transactionService = {
         .eq('project_id', projectId.trim())
         .eq('transaction_type', 'expense')
         .eq('category', 'Upah Tukang')
+        .eq('recipient', recipient)
+        .eq('amount', Number(amount) || 0)
+        .eq('transaction_date', datePart)
+        .gte('created_at', createdAfterIso)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (error) {
+        return null;
+      }
+      return (data as SupabaseTransaction) || null;
+    } catch {
+      return null;
+    }
+  },
+
+  async getWallets(projectId?: string): Promise<SupabaseWallet[]> {
+    if (!isSupabaseConfigured) {
+      return [];
+    }
+    try {
+      let query = supabase.from('wallets').select('*');
+      if (projectId && isUuidFormat(projectId)) {
+        query = query.eq('project_id', String(projectId));
+      }
+      const { data, error } = await query;
+      if (error) {
+        if (error.code === '42P01' || error.code === 'PGRST205' || error.message?.includes('wallets')) {
+          return [];
+        }
+        if (error.code === '42703' && projectId) {
+          const { data: allData, error: allErr } = await supabase.from('wallets').select('*');
+          if (allErr) return [];
+          return (allData as SupabaseWallet[]) || [];
+        }
+        console.warn('Error fetching wallets:', error.message);
+        return [];
+      }
+      return (data as SupabaseWallet[]) || [];
+    } catch (err: any) {
+      console.warn('wallets lookup skipped:', err?.message || err);
+      return [];
+    }
+  },
+
+  async findRecentMaterialTransaction(
+    projectId: string,
+    recipient: string,
+    amount: number,
+    transactionDate: string,
+    createdAfterIso: string
+  ): Promise<SupabaseTransaction | null> {
+    if (!isSupabaseConfigured || !isUuidFormat(projectId)) {
+      return null;
+    }
+    try {
+      const datePart = extractDatePart(transactionDate);
+      const { data, error } = await supabase
+        .from('transactions')
+        .select('*')
+        .eq('project_id', projectId.trim())
+        .eq('transaction_type', 'expense')
+        .eq('category', 'Material')
         .eq('recipient', recipient)
         .eq('amount', Number(amount) || 0)
         .eq('transaction_date', datePart)

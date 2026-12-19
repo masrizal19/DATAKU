@@ -483,18 +483,26 @@ const MainAppContent: React.FC = () => {
         )}
         {activeSheet === 'dana_masuk' && (
           <DanaMasukForm
-            onSubmit={(data) => {
-              addDanaMasuk(data);
-              setActiveSheet(null);
+            onSubmit={async (data) => {
+              try {
+                await addDanaMasuk(data);
+                setActiveSheet(null);
+              } catch {
+                // error notification handled inside AppContext
+              }
             }}
             onCancel={() => setActiveSheet(null)}
           />
         )}
         {activeSheet === 'barang_masuk' && (
           <BarangMasukForm
-            onSubmit={(data) => {
-              addBarangMasuk(data);
-              setActiveSheet(null);
+            onSubmit={async (data) => {
+              try {
+                await addBarangMasuk(data);
+                setActiveSheet(null);
+              } catch {
+                // error notification handled inside AppContext
+              }
             }}
             onCancel={() => setActiveSheet(null)}
           />
@@ -502,9 +510,13 @@ const MainAppContent: React.FC = () => {
         {activeSheet === 'barang_keluar' && (
           <BarangKeluarForm
             materials={state.materials.filter(m => m.projectId === state.activeProjectId)}
-            onSubmit={(data) => {
-              addBarangKeluar(data);
-              setActiveSheet(null);
+            onSubmit={async (data) => {
+              try {
+                await addBarangKeluar(data);
+                setActiveSheet(null);
+              } catch {
+                // error notification handled inside AppContext
+              }
             }}
             onCancel={() => setActiveSheet(null)}
           />
@@ -512,18 +524,26 @@ const MainAppContent: React.FC = () => {
         {activeSheet === 'barang_terpakai' && (
           <BarangTerpakaiForm
             materials={state.materials.filter(m => m.projectId === state.activeProjectId)}
-            onSubmit={(data) => {
-              addBarangTerpakai(data);
-              setActiveSheet(null);
+            onSubmit={async (data) => {
+              try {
+                await addBarangTerpakai(data);
+                setActiveSheet(null);
+              } catch {
+                // error notification handled inside AppContext
+              }
             }}
             onCancel={() => setActiveSheet(null)}
           />
         )}
         {activeSheet === 'pengeluaran' && (
           <PengeluaranForm
-            onSubmit={(data) => {
-              addPengeluaran(data);
-              setActiveSheet(null);
+            onSubmit={async (data) => {
+              try {
+                await addPengeluaran(data);
+                setActiveSheet(null);
+              } catch {
+                // error notification handled inside AppContext
+              }
             }}
             onCancel={() => setActiveSheet(null)}
           />
@@ -531,27 +551,39 @@ const MainAppContent: React.FC = () => {
         {activeSheet === 'upah_tukang' && (
           <UpahForm
             workers={state.workers.filter(w => w.projectId === state.activeProjectId)}
-            onSubmit={(workerId, amount, method, dateStr) => {
-              payWorker(workerId, amount, method, dateStr);
-              setActiveSheet(null);
+            onSubmit={async (workerId, amount, method, dateStr) => {
+              try {
+                await payWorker(workerId, amount, method, dateStr);
+                setActiveSheet(null);
+              } catch {
+                // error notification handled inside AppContext
+              }
             }}
             onCancel={() => setActiveSheet(null)}
           />
         )}
         {activeSheet === 'laporan_harian' && (
           <LaporanForm
-            onSubmit={(data) => {
-              addDailyReport(data);
-              setActiveSheet(null);
+            onSubmit={async (data) => {
+              try {
+                await addDailyReport(data);
+                setActiveSheet(null);
+              } catch {
+                // error notification handled inside AppContext
+              }
             }}
             onCancel={() => setActiveSheet(null)}
           />
         )}
         {activeSheet === 'tambah_tukang' && (
           <TambahPekerjaForm
-            onSubmit={(data) => {
-              addWorker(data);
-              setActiveSheet(null);
+            onSubmit={async (data) => {
+              try {
+                await addWorker(data);
+                setActiveSheet(null);
+              } catch {
+                // error notification handled inside AppContext
+              }
             }}
             onCancel={() => setActiveSheet(null)}
           />

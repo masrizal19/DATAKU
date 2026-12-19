@@ -28,6 +28,15 @@ export interface UpdateProjectPayload {
 }
 
 export function mapSupabaseProjectToProject(sp: SupabaseProject, activeProjectId: string | null): Project {
+  const rawBudget = Number(sp.budget);
+  const rawInitial = Number(sp.initial_budget);
+  const resolvedBudget =
+    !isNaN(rawBudget) && rawBudget > 0
+      ? rawBudget
+      : !isNaN(rawInitial) && rawInitial > 0
+        ? rawInitial
+        : Math.max(0, rawBudget || 0);
+
   return {
     id: sp.id,
     name: sp.name || '',
@@ -35,7 +44,7 @@ export function mapSupabaseProjectToProject(sp: SupabaseProject, activeProjectId
     location: sp.location || '',
     startDate: sp.start_date || '',
     targetDate: sp.target_date || '',
-    budget: Math.max(0, Number(sp.budget) || 0),
+    budget: resolvedBudget,
     notes: sp.description || '',
     isArchived: sp.status === 'archived',
     isActive: sp.id === activeProjectId,

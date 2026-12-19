@@ -18,7 +18,7 @@ import { reportService, mapSupabaseDailyReportToApp } from '../services/reportSe
 import { fundService } from '../services/fundService';
 import { getMandorUuid } from '../services/userService';
 import { isUuidFormat } from '../utils/uuid';
-import { AppState, User, Project, Transaction, WalletTransfer, Material, MaterialLog, Worker, MasterWorker, DailyReport, Notification, MaterialCategory, AppIdentityConfig } from '../types';
+import { AppState, User, Project, Transaction, WalletTransfer, Wallet, Material, MaterialLog, Worker, MasterWorker, DailyReport, Notification, MaterialCategory, AppIdentityConfig } from '../types';
 import { identityService, DEFAULT_IDENTITY_CONFIG } from '../services/identityService';
 import { appSettingsService, mapDbToIdentity, mapDbToPrintSettings, APP_SETTINGS_STORAGE_KEY } from '../services/appSettingsService';
 import { printSettingsService } from '../services/printSettingsService';
@@ -99,6 +99,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       activeProjectId: savedActiveProject,
       transactions: [],
       walletTransfers: [],
+      wallets: [],
       materials: [],
       materialLogs: [],
       workers: [],
@@ -111,6 +112,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [identityConfig, setIdentityConfig] = useState<AppIdentityConfig>(() => identityService.loadConfig());
   const [printSettings, setPrintSettings] = useState<any>(() => printSettingsService.loadSettings());
   const payingWorkersRef = React.useRef<Set<string>>(new Set());
+  const inFlightActionsRef = React.useRef<Set<string>>(new Set());
+  const currentUserRef = React.useRef<User | null>(state.currentUser);
+  React.useEffect(() => {
+    currentUserRef.current = state.currentUser;
+  }, [state.currentUser]);
 
   // Method to apply settings received from DB (or Realtime) into React state & localStorage
   const applySettingsToState = useCallback((dbRow: any) => {
@@ -262,13 +268,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return true;
   }, [identityConfig, printSettings, state.currentUser, applySettingsToState]);
 
-  // Domain loader for Transactions & Wallet Transfers
+  // Domain loader for Transactions, Wallet Transfers & Wallets
   const loadTransactions = useCallback(async (projectId: string) => {
     if (!isSupabaseConfigured || !projectId) return;
     try {
-      const [data, rawTransfers] = await Promise.all([
+      const [data, rawTransfers, rawWallets] = await Promise.all([
         transactionService.getTransactions(projectId),
-        transactionService.getWalletTransfers(projectId)
+        transactionService.getWalletTransfers(projectId),
+        transactionService.getWallets(projectId)
       ]);
       const mapped = data.map(mapSupabaseTransactionToApp);
       const mappedTransfers: WalletTransfer[] = rawTransfers.map(tr => ({
@@ -281,6 +288,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         description: tr.description || '',
         createdAt: tr.created_at
       }));
+      const mappedWallets: Wallet[] = rawWallets.map(w => ({
+        id: w.id,
+        projectId: w.project_id ?? null,
+        name: w.name || '',
+        balance: Number(w.balance) || 0,
+        initialBalance: w.initial_balance !== undefined ? Number(w.initial_balance) || 0 : undefined,
+        updatedAt: w.updated_at
+      }));
 
       setState(prev => {
         const sameTx =
@@ -290,13 +305,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const sameTransfers =
           prevTransfers.length === mappedTransfers.length &&
           JSON.stringify(prevTransfers) === JSON.stringify(mappedTransfers);
-        if (sameTx && sameTransfers) {
+        const prevWallets = prev.wallets || [];
+        const sameWallets =
+          prevWallets.length === mappedWallets.length &&
+          JSON.stringify(prevWallets) === JSON.stringify(mappedWallets);
+        if (sameTx && sameTransfers && sameWallets) {
           return prev;
         }
         return {
           ...prev,
           transactions: mapped,
-          walletTransfers: mappedTransfers
+          walletTransfers: mappedTransfers,
+          wallets: mappedWallets
         };
       });
     } catch (err) {
@@ -386,31 +406,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const loadProjects = useCallback(async () => {
     if (!isSupabaseConfigured) return;
     try {
-      console.log('[DATAKU] Loading projects...');
-      let currentUser: any;
-      let activeProjectId: string | null = null;
+      const currentUser = currentUserRef.current;
+      const activeProjectId = activeProjectIdRef.current;
 
-      setState(prev => {
-        currentUser = prev.currentUser;
-        activeProjectId = prev.activeProjectId;
-        return prev;
-      });
-
-      console.log('[DATAKU] Fetching mandor UUID for:', currentUser?.name);
       const mandorUuid = await getMandorUuid(currentUser?.name);
-      console.log('[DATAKU] Mandor UUID:', mandorUuid);
-      
-      console.log('[DATAKU] Fetching projects from projectService...');
       const data = await projectService.getProjects(mandorUuid);
       if (projectService.isProjectsTableMissing()) {
-        setState(prev => ({
-          ...prev,
-          projects: [],
-          activeProjectId: null
-        }));
+        setState(prev =>
+          prev.projects.length > 0
+            ? prev
+            : { ...prev, projects: [], activeProjectId: null }
+        );
         return;
       }
-      console.log('[DATAKU] Projects fetched:', data?.length);
       const storedActiveId = localStorage.getItem(ACTIVE_PROJECT_KEY);
 
       const mapped = data.map(p => mapSupabaseProjectToProject(p, storedActiveId));
@@ -497,6 +505,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         loadProjects();
         if (activeProjectIdRef.current) loadTransactions(activeProjectIdRef.current);
       })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'wallets' }, () => {
+        loadProjects();
+        if (activeProjectIdRef.current) loadTransactions(activeProjectIdRef.current);
+      })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'wallet_transfers' }, () => {
         loadProjects();
         if (activeProjectIdRef.current) loadTransactions(activeProjectIdRef.current);
@@ -510,8 +522,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'material_transactions' }, () => {
         if (activeProjectIdRef.current) {
+          loadProjects();
           loadMaterialLogs(activeProjectIdRef.current);
           loadMaterials(activeProjectIdRef.current);
+          loadTransactions(activeProjectIdRef.current);
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'daily_reports' }, () => {
@@ -678,7 +692,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }) => {
     if (!state.activeProjectId) {
       triggerNotification('Pilih proyek terlebih dahulu.', 'WARNING');
-      return;
+      throw new Error('Pilih proyek terlebih dahulu.');
     }
     const activeProjId = state.activeProjectId;
     let mandorUuid = state.currentUser?.id;
@@ -689,14 +703,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
       console.error('[DATAKU - addDanaMasuk] ID Mandor tidak valid atau kosong. Mohon coba login kembali.');
       triggerNotification('Gagal mencatat Dana Masuk: ID Mandor tidak valid.', 'ALERT');
-      return;
+      throw new Error('ID Mandor tidak valid.');
     }
 
     if (!activeProjId || !isUuidFormat(activeProjId)) {
       console.error('[DATAKU - addDanaMasuk] ID Proyek aktif tidak valid.');
       triggerNotification('Gagal mencatat Dana Masuk: ID Proyek tidak valid.', 'ALERT');
-      return;
+      throw new Error('ID Proyek tidak valid.');
     }
+
+    const lockKey = `dana_masuk:${activeProjId}`;
+    if (inFlightActionsRef.current.has(lockKey)) return;
+    inFlightActionsRef.current.add(lockKey);
 
     try {
       if (isSupabaseConfigured) {
@@ -749,6 +767,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       console.error(`[DATAKU ERROR] Gagal menambah Dana Masuk (Fitur: Akses Cepat - Dana Masuk, Tabel: transactions/funds, ProjectID: ${activeProjId}, MandorID: ${mandorUuid}, Operasi: createTransaction/createFund)`, err);
       triggerNotification(`Gagal mencatat Dana Masuk: ${err.message || 'Error'}`, 'ALERT');
       throw err;
+    } finally {
+      inFlightActionsRef.current.delete(lockKey);
     }
   };
 
@@ -764,7 +784,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }) => {
     if (!state.activeProjectId) {
       triggerNotification('Pilih proyek terlebih dahulu.', 'WARNING');
-      return;
+      throw new Error('Pilih proyek terlebih dahulu.');
     }
     const activeProjId = state.activeProjectId;
     let mandorUuid = state.currentUser?.id;
@@ -775,14 +795,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
       console.error('[DATAKU - addPengeluaran] ID Mandor tidak valid atau kosong. Mohon coba login kembali.');
       triggerNotification('Gagal mencatat Pengeluaran: ID Mandor tidak valid.', 'ALERT');
-      return;
+      throw new Error('ID Mandor tidak valid.');
     }
 
     if (!activeProjId || !isUuidFormat(activeProjId)) {
       console.error('[DATAKU - addPengeluaran] ID Proyek aktif tidak valid.');
       triggerNotification('Gagal mencatat Pengeluaran: ID Proyek tidak valid.', 'ALERT');
-      return;
+      throw new Error('ID Proyek tidak valid.');
     }
+
+    const lockKey = `pengeluaran:${activeProjId}`;
+    if (inFlightActionsRef.current.has(lockKey)) return;
+    inFlightActionsRef.current.add(lockKey);
 
     try {
       if (isSupabaseConfigured) {
@@ -821,6 +845,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       console.error(`[DATAKU ERROR] Gagal menambah Pengeluaran (Fitur: Akses Cepat - Pengeluaran, Tabel: transactions, ProjectID: ${activeProjId}, MandorID: ${mandorUuid}, Operasi: createTransaction)`, err);
       triggerNotification(`Gagal mencatat Pengeluaran: ${err.message || 'Error'}`, 'ALERT');
       throw err;
+    } finally {
+      inFlightActionsRef.current.delete(lockKey);
     }
   };
 
@@ -839,7 +865,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }) => {
     if (!state.activeProjectId) {
       triggerNotification('Pilih proyek terlebih dahulu.', 'WARNING');
-      return;
+      throw new Error('Pilih proyek terlebih dahulu.');
     }
     const activeProjId = state.activeProjectId;
     let mandorUuid = state.currentUser?.id;
@@ -850,14 +876,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
       console.error('[DATAKU - addBarangMasuk] ID Mandor tidak valid atau kosong. Mohon coba login kembali.');
       triggerNotification('Gagal mencatat Barang Masuk: ID Mandor tidak valid.', 'ALERT');
-      return;
+      throw new Error('ID Mandor tidak valid.');
     }
 
     if (!activeProjId || !isUuidFormat(activeProjId)) {
       console.error('[DATAKU - addBarangMasuk] ID Proyek aktif tidak valid.');
       triggerNotification('Gagal mencatat Barang Masuk: ID Proyek tidak valid.', 'ALERT');
-      return;
+      throw new Error('ID Proyek tidak valid.');
     }
+
+    const lockKey = `barang_masuk:${activeProjId}`;
+    if (inFlightActionsRef.current.has(lockKey)) return;
+    inFlightActionsRef.current.add(lockKey);
 
     try {
       if (isSupabaseConfigured) {
@@ -879,7 +909,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           await materialService.updateMaterialStock(material.id, newStock);
         }
 
-        await materialService.createMaterialTransaction({
+        const txTimestamp = log.date || new Date().toISOString();
+        const beforeInsertIso = new Date(Date.now() - 5000).toISOString();
+
+        const createdMatLog = await materialService.createMaterialTransaction({
           project_id: activeProjId,
           material_id: material.id,
           type: 'in',
@@ -887,24 +920,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           unit_price: Number(log.pricePerUnit) || 0,
           supplier: log.supplier || '',
           purpose: log.notes || '',
-          transaction_date: log.date || new Date().toISOString(),
+          transaction_date: txTimestamp,
           description: log.notes || '',
           created_by: mandorUuid
         });
 
         if (log.payWithProjectFunds && log.amount > 0 && log.pricePerUnit > 0) {
           const activeProj = state.projects.find(p => p.id === activeProjId);
-          await transactionService.createTransaction({
-            project_id: activeProjId,
-            wallet_id: activeProj?.walletId ?? null,
-            transaction_type: 'expense',
-            category: 'Material',
-            amount: Number(log.amount) * Number(log.pricePerUnit),
-            recipient: log.supplier || 'Toko Material',
-            description: `Pembelian ${log.amount} ${log.unit} ${log.name}`,
-            transaction_date: log.date || new Date().toISOString(),
-            created_by: mandorUuid
-          });
+          const totalCost = Number(log.amount) * Number(log.pricePerUnit);
+          const recipientName = log.supplier || 'Toko Material';
+
+          // Cegah transaksi ganda jika trigger DB sudah membuat pengeluaran pembelian barang
+          const existingByRef = await transactionService.findTransactionByReference(
+            activeProjId,
+            createdMatLog.id
+          );
+          const existingByTrigger = existingByRef
+            ? existingByRef
+            : await transactionService.findRecentMaterialTransaction(
+                activeProjId,
+                recipientName,
+                totalCost,
+                txTimestamp,
+                beforeInsertIso
+              );
+
+          if (!existingByTrigger) {
+            await transactionService.createTransaction({
+              project_id: activeProjId,
+              wallet_id: activeProj?.walletId ?? null,
+              transaction_type: 'expense',
+              category: 'Material',
+              amount: totalCost,
+              recipient: recipientName,
+              description: `Pembelian ${log.amount} ${log.unit} ${log.name}`,
+              transaction_date: txTimestamp,
+              reference_id: createdMatLog.id,
+              created_by: mandorUuid
+            });
+          }
         }
 
         await Promise.all([
@@ -920,6 +974,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       console.error(`[DATAKU ERROR] Gagal mencatat Barang Masuk (Fitur: Akses Cepat - Barang Masuk, Tabel: materials/material_transactions/transactions, ProjectID: ${activeProjId}, MandorID: ${mandorUuid}, Operasi: createMaterial/createMaterialTransaction)`, err);
       triggerNotification(`Gagal mencatat Barang Masuk: ${err.message || 'Error'}`, 'ALERT');
       throw err;
+    } finally {
+      inFlightActionsRef.current.delete(lockKey);
     }
   };
 
@@ -935,7 +991,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }) => {
     if (!state.activeProjectId) {
       triggerNotification('Pilih proyek terlebih dahulu.', 'WARNING');
-      return;
+      throw new Error('Pilih proyek terlebih dahulu.');
     }
     const activeProjId = state.activeProjectId;
     let mandorUuid = state.currentUser?.id;
@@ -946,14 +1002,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
       console.error('[DATAKU - addBarangKeluar] ID Mandor tidak valid atau kosong. Mohon coba login kembali.');
       triggerNotification('Gagal mencatat Barang Keluar: ID Mandor tidak valid.', 'ALERT');
-      return;
+      throw new Error('ID Mandor tidak valid.');
     }
 
     if (!activeProjId || !isUuidFormat(activeProjId)) {
       console.error('[DATAKU - addBarangKeluar] ID Proyek aktif tidak valid.');
       triggerNotification('Gagal mencatat Barang Keluar: ID Proyek tidak valid.', 'ALERT');
-      return;
+      throw new Error('ID Proyek tidak valid.');
     }
+
+    const lockKey = `barang_keluar:${activeProjId}`;
+    if (inFlightActionsRef.current.has(lockKey)) return;
+    inFlightActionsRef.current.add(lockKey);
 
     try {
       if (isSupabaseConfigured) {
@@ -979,8 +1039,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
 
         await Promise.all([
+          loadProjects(),
           loadMaterials(activeProjId),
-          loadMaterialLogs(activeProjId)
+          loadMaterialLogs(activeProjId),
+          loadTransactions(activeProjId)
         ]);
       }
 
@@ -989,6 +1051,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       console.error(`[DATAKU ERROR] Gagal mencatat Barang Keluar (Fitur: Akses Cepat - Barang Keluar, Tabel: materials/material_transactions, ProjectID: ${activeProjId}, MandorID: ${mandorUuid}, Operasi: updateMaterialStock/createMaterialTransaction)`, err);
       triggerNotification(`Gagal mencatat Barang Keluar: ${err.message || 'Error'}`, 'ALERT');
       throw err;
+    } finally {
+      inFlightActionsRef.current.delete(lockKey);
     }
   };
 
@@ -1004,7 +1068,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }) => {
     if (!state.activeProjectId) {
       triggerNotification('Pilih proyek terlebih dahulu.', 'WARNING');
-      return;
+      throw new Error('Pilih proyek terlebih dahulu.');
     }
     const activeProjId = state.activeProjectId;
     let mandorUuid = state.currentUser?.id;
@@ -1015,14 +1079,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
       console.error('[DATAKU - addBarangTerpakai] ID Mandor tidak valid atau kosong. Mohon coba login kembali.');
       triggerNotification('Gagal mencatat Barang Terpakai: ID Mandor tidak valid.', 'ALERT');
-      return;
+      throw new Error('ID Mandor tidak valid.');
     }
 
     if (!activeProjId || !isUuidFormat(activeProjId)) {
       console.error('[DATAKU - addBarangTerpakai] ID Proyek aktif tidak valid.');
       triggerNotification('Gagal mencatat Barang Terpakai: ID Proyek tidak valid.', 'ALERT');
-      return;
+      throw new Error('ID Proyek tidak valid.');
     }
+
+    const lockKey = `barang_terpakai:${activeProjId}`;
+    if (inFlightActionsRef.current.has(lockKey)) return;
+    inFlightActionsRef.current.add(lockKey);
 
     try {
       if (isSupabaseConfigured) {
@@ -1048,8 +1116,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
 
         await Promise.all([
+          loadProjects(),
           loadMaterials(activeProjId),
-          loadMaterialLogs(activeProjId)
+          loadMaterialLogs(activeProjId),
+          loadTransactions(activeProjId)
         ]);
       }
 
@@ -1058,6 +1128,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       console.error(`[DATAKU ERROR] Gagal mencatat Barang Terpakai (Fitur: Akses Cepat - Barang Terpakai, Tabel: materials/material_transactions, ProjectID: ${activeProjId}, MandorID: ${mandorUuid}, Operasi: updateMaterialStock/createMaterialTransaction)`, err);
       triggerNotification(`Gagal mencatat Barang Terpakai: ${err.message || 'Error'}`, 'ALERT');
       throw err;
+    } finally {
+      inFlightActionsRef.current.delete(lockKey);
     }
   };
 
@@ -1065,11 +1137,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const payWorker = async (workerId: string, amountPaid: number, method: string, dateStr?: string) => {
     if (!state.activeProjectId) {
       triggerNotification('Pilih proyek terlebih dahulu.', 'WARNING');
-      return;
+      throw new Error('Pilih proyek terlebih dahulu.');
     }
     const activeProjId = state.activeProjectId;
     const worker = state.workers.find(w => w.id === workerId);
-    if (!worker) return;
+    if (!worker) {
+      triggerNotification('Data tukang tidak ditemukan.', 'ALERT');
+      throw new Error('Data tukang tidak ditemukan.');
+    }
 
     let mandorUuid = state.currentUser?.id;
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
@@ -1079,13 +1154,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
       console.error('[DATAKU - payWorker] ID Mandor tidak valid atau kosong. Mohon coba login kembali.');
       triggerNotification('Gagal mencatat Bayar Upah: ID Mandor tidak valid.', 'ALERT');
-      return;
+      throw new Error('ID Mandor tidak valid.');
     }
 
     if (!activeProjId || !isUuidFormat(activeProjId)) {
       console.error('[DATAKU - payWorker] ID Proyek aktif tidak valid.');
       triggerNotification('Gagal mencatat Bayar Upah: ID Proyek tidak valid.', 'ALERT');
-      return;
+      throw new Error('ID Proyek tidak valid.');
     }
 
     let newStatus: 'BELUM_DIBAYAR' | 'SEBAGIAN' | 'LUNAS' = worker.status;

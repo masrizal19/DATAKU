@@ -3,6 +3,76 @@ import { SupabaseMaterial, SupabaseMaterialTransaction } from '../types/supabase
 import { Material, MaterialLog, MaterialCategory } from '../types';
 import { isUuidFormat } from '../utils/uuid';
 
+const JAKARTA_TZ = 'Asia/Jakarta';
+
+function normalizeTime(raw?: string | null): string | null {
+  if (!raw) return null;
+  const cleaned = String(raw).trim().replace('.', ':');
+  const match = cleaned.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (!match) return null;
+  return `${match[1].padStart(2, '0')}:${match[2]}:${match[3] || '00'}`;
+}
+
+function getCurrentJakartaDate(): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: JAKARTA_TZ,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(new Date());
+}
+
+function getCurrentJakartaTime(): string {
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: JAKARTA_TZ,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false
+  }).format(new Date());
+}
+
+function extractDatePart(raw?: string | null): string {
+  if (!raw) return getCurrentJakartaDate();
+  const str = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+  if (str.includes('T') && (str.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(str))) {
+    const parsed = new Date(str);
+    if (!isNaN(parsed.getTime())) {
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone: JAKARTA_TZ,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).format(parsed);
+    }
+  }
+  return str.substring(0, 10);
+}
+
+function extractTimePart(raw?: string | null): string | null {
+  if (!raw) return null;
+  const str = String(raw).trim();
+  if (!str.includes('T')) return normalizeTime(str);
+  if (str.endsWith('Z') || (/[+-]\d{2}:\d{2}$/.test(str) && !str.endsWith('+07:00'))) {
+    const parsed = new Date(str);
+    if (!isNaN(parsed.getTime())) {
+      return new Intl.DateTimeFormat('en-GB', {
+        timeZone: JAKARTA_TZ,
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false
+      }).format(parsed);
+    }
+  }
+  return normalizeTime(str.split('T')[1]);
+}
+
+function buildTransactionAt(datePart: string, timePart: string): string {
+  return `${datePart}T${timePart}+07:00`;
+}
+
 export const materialService = {
   async getMaterials(projectId?: string): Promise<SupabaseMaterial[]> {
     if (!isSupabaseConfigured) {
@@ -120,6 +190,7 @@ export const materialService = {
     supplier?: string;
     purpose?: string;
     transaction_date?: string;
+    transaction_time?: string;
     description?: string;
     created_by?: string;
   }): Promise<SupabaseMaterialTransaction> {
@@ -132,7 +203,11 @@ export const materialService = {
     if (!isUuidFormat(log.material_id)) {
       throw new Error('Material ID tidak valid.');
     }
+
     const txType = log.transaction_type || log.type || 'in';
+    const datePart = extractDatePart(log.transaction_date);
+    const timePart = normalizeTime(log.transaction_time) || extractTimePart(log.transaction_date) || getCurrentJakartaTime();
+
     const insertData: Record<string, any> = {
       project_id: log.project_id.trim(),
       material_id: log.material_id.trim(),
@@ -141,9 +216,9 @@ export const materialService = {
       unit_price: Number(log.unit_price) || 0,
       supplier: log.supplier || '',
       purpose: log.purpose || '',
-      transaction_date: log.transaction_date ? log.transaction_date.substring(0, 10) : new Date().toISOString().substring(0, 10),
-      transaction_time: log.transaction_date && log.transaction_date.includes('T') ? log.transaction_date.split('T')[1].substring(0, 8) : '07:00:00',
-      transaction_at: log.transaction_date || new Date().toISOString(),
+      transaction_date: datePart,
+      transaction_time: timePart,
+      transaction_at: buildTransactionAt(datePart, timePart),
       description: log.description || ''
     };
 
@@ -151,17 +226,31 @@ export const materialService = {
       insertData.created_by = log.created_by.trim();
     }
 
-    const { data, error } = await supabase
-      .from('material_transactions')
-      .insert([insertData])
-      .select()
-      .single();
+    const attemptData: Record<string, any> = { ...insertData };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { data, error } = await supabase
+        .from('material_transactions')
+        .insert([attemptData])
+        .select()
+        .single();
 
-    if (error) {
+      if (!error) return data;
+
+      if (error.code === '42703' || error.code === 'PGRST204') {
+        const msg = String(error.message || '');
+        if (msg.includes('transaction_time') && 'transaction_time' in attemptData) {
+          delete attemptData.transaction_time;
+          continue;
+        }
+        if (msg.includes('transaction_at') && 'transaction_at' in attemptData) {
+          delete attemptData.transaction_at;
+          continue;
+        }
+      }
       console.error('Error creating material transaction:', error);
       throw error;
     }
-    return data;
+    throw new Error('Gagal menyimpan transaksi material.');
   },
 
   async updateMaterialTransaction(id: string, updates: {
@@ -170,6 +259,7 @@ export const materialService = {
     supplier?: string;
     purpose?: string;
     transaction_date?: string;
+    transaction_time?: string;
     description?: string;
     transaction_type?: string;
   }): Promise<SupabaseMaterialTransaction> {
@@ -185,28 +275,73 @@ export const materialService = {
     if (updates.unit_price !== undefined) payload.unit_price = Number(updates.unit_price) || 0;
     if (updates.supplier !== undefined) payload.supplier = updates.supplier;
     if (updates.purpose !== undefined) payload.purpose = updates.purpose;
-    if (updates.transaction_date !== undefined) {
-      payload.transaction_date = updates.transaction_date.substring(0, 10);
-      payload.transaction_at = updates.transaction_date;
-      if (updates.transaction_date.includes('T')) {
-        payload.transaction_time = updates.transaction_date.split('T')[1].substring(0, 8);
+
+    if (updates.transaction_date !== undefined || updates.transaction_time !== undefined) {
+      let existingDate: string | null = null;
+      let existingTime: string | null = null;
+      try {
+        const { data: existingRow } = await supabase
+          .from('material_transactions')
+          .select('transaction_date, transaction_time, transaction_at')
+          .eq('id', id)
+          .maybeSingle();
+        if (existingRow) {
+          existingDate = existingRow.transaction_date ? extractDatePart(existingRow.transaction_date) : null;
+          existingTime = normalizeTime(existingRow.transaction_time) || extractTimePart(existingRow.transaction_at);
+        }
+      } catch {
+        // Fallback aman jika pre-read gagal
+      }
+
+      const nextDatePart = updates.transaction_date !== undefined
+        ? extractDatePart(updates.transaction_date)
+        : (existingDate || getCurrentJakartaDate());
+      const explicitTime = normalizeTime(updates.transaction_time);
+      const timeFromDate = updates.transaction_date !== undefined && updates.transaction_date.includes('T')
+        ? extractTimePart(updates.transaction_date)
+        : null;
+
+      let resolvedTime: string | null = explicitTime || timeFromDate || existingTime;
+      if (timeFromDate === '00:00:00' && existingTime && existingTime !== '00:00:00' && !explicitTime) {
+        resolvedTime = existingTime;
+      }
+
+      payload.transaction_date = nextDatePart;
+      if (resolvedTime) {
+        payload.transaction_time = resolvedTime;
+        payload.transaction_at = buildTransactionAt(nextDatePart, resolvedTime);
       }
     }
+
     if (updates.description !== undefined) payload.description = updates.description;
     if (updates.transaction_type !== undefined) payload.transaction_type = updates.transaction_type;
 
-    const { data, error } = await supabase
-      .from('material_transactions')
-      .update(payload)
-      .eq('id', id)
-      .select()
-      .single();
+    const attemptPayload: Record<string, any> = { ...payload };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { data, error } = await supabase
+        .from('material_transactions')
+        .update(attemptPayload)
+        .eq('id', id)
+        .select()
+        .single();
 
-    if (error) {
+      if (!error) return data;
+
+      if (error.code === '42703' || error.code === 'PGRST204') {
+        const msg = String(error.message || '');
+        if (msg.includes('transaction_time') && 'transaction_time' in attemptPayload) {
+          delete attemptPayload.transaction_time;
+          continue;
+        }
+        if (msg.includes('transaction_at') && 'transaction_at' in attemptPayload) {
+          delete attemptPayload.transaction_at;
+          continue;
+        }
+      }
       console.error('Error updating material transaction:', error);
       throw error;
     }
-    return data;
+    throw new Error('Gagal memperbarui transaksi material.');
   },
 
   async deleteMaterialTransaction(id: string): Promise<void> {
@@ -259,13 +394,23 @@ export function mapSupabaseMaterialLogToApp(smt: SupabaseMaterialTransaction, ma
   const qty = Number(smt.quantity) || 0;
   const price = Number(smt.unit_price) || 0;
 
+  const datePart = smt.transaction_date
+    ? extractDatePart(smt.transaction_date)
+    : smt.transaction_at
+      ? extractDatePart(smt.transaction_at)
+      : smt.created_at
+        ? extractDatePart(smt.created_at)
+        : getCurrentJakartaDate();
+  const timePart = normalizeTime(smt.transaction_time) || extractTimePart(smt.transaction_at);
+  const normalizedDate = timePart ? buildTransactionAt(datePart, timePart) : (smt.transaction_at || datePart);
+
   return {
     id: smt.id,
     projectId: smt.project_id,
     type: type,
     materialId: smt.material_id,
     materialName: matName,
-    date: smt.transaction_at || (smt.transaction_date && smt.transaction_time ? `${smt.transaction_date}T${smt.transaction_time}+07:00` : smt.transaction_date) || smt.created_at || new Date().toISOString(),
+    date: normalizedDate,
     amount: qty,
     unit: matUnit,
     pricePerUnit: price,
@@ -278,4 +423,5 @@ export function mapSupabaseMaterialLogToApp(smt: SupabaseMaterialTransaction, ma
     photos: []
   };
 }
+
 
