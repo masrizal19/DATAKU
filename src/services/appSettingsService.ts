@@ -103,6 +103,7 @@ export function mapStateToDb(identity: AppIdentityConfig, print: GlobalPrintSett
     navigation_padding_x: identity.navigationSettings?.activePaddingX,
     navigation_padding_y: identity.navigationSettings?.activePaddingY,
     avatar_url: user?.photo || user?.avatar_url || existingSettings.avatar_url || null,
+    display_name: user?.displayName || user?.name || existingSettings.display_name || null,
     print_stamp_height: rekapKeuanganAny.stampHeight || existingSettings.print_stamp_height || null,
     print_company_name: rekapKeuanganAny.companyName || existingSettings.print_company_name || null,
     print_address: rekapKeuanganAny.address || existingSettings.print_address || null,
@@ -160,8 +161,8 @@ export function mapStateToDb(identity: AppIdentityConfig, print: GlobalPrintSett
     stamp_position: 'bottom-right',
 
     // Identity (Mandor)
-    full_name: user?.name || null,
-    username: user?.name || null,
+    full_name: user?.displayName || user?.name || null,
+    username: user?.username || (typeof window !== 'undefined' ? localStorage.getItem('dataku_user') : null) || 'PAUJI',
     phone: user?.phone || null,
     email: user?.email || null,
     company_name: user?.company || null,

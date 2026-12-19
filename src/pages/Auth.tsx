@@ -8,7 +8,13 @@ import { useApp } from '../context/AppContext';
 import { Card, Button, Input, Toast } from '../components/Common';
 import { Sparkles } from 'lucide-react';
 import { supabase, isSupabaseConfigured, hasSupabaseUrl, hasSupabasePublishableKey } from '../lib/supabase';
-import { getMandorUuid, isUuidFormat } from '../services/userService';
+import {
+  getMandorUuid,
+  isUuidFormat,
+  MANDOR_PAUJI_UID,
+  DEFAULT_MANDOR_USERNAME,
+  resolveMandorDisplayName
+} from '../services/userService';
 
 interface AuthProps {
   onAuthSuccess: () => void;
@@ -129,6 +135,7 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
         let isSuccess = false;
         let mandorId = '';
         let mandorName = trimmedUsername;
+        let rpcDisplayName = '';
 
         if (data === true) {
           isSuccess = true;
@@ -138,6 +145,7 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
               isSuccess = true;
               if ((data as any).mandor) {
                 mandorId = (data as any).mandor.id || '';
+                rpcDisplayName = (data as any).mandor.display_name || '';
                 mandorName = (data as any).mandor.full_name || (data as any).mandor.username || mandorName;
               }
             } else {
@@ -147,6 +155,7 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
             if (data.length > 0) {
               isSuccess = true;
               mandorId = data[0].id || '';
+              rpcDisplayName = data[0].display_name || '';
               mandorName = data[0].full_name || data[0].username || mandorName;
             } else {
               isSuccess = false;
@@ -154,26 +163,33 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
           } else if (Object.keys(data).length > 0) {
             isSuccess = true;
             mandorId = (data as any).id || '';
+            rpcDisplayName = (data as any).display_name || '';
             mandorName = (data as any).full_name || (data as any).username || mandorName;
           }
         }
 
         if (isSuccess) {
-          const validUuid = isUuidFormat(mandorId) ? mandorId : await getMandorUuid(trimmedUsername);
-          if (validUuid) {
-            mandorId = validUuid;
+          if (trimmedUsername === DEFAULT_MANDOR_USERNAME) {
+            mandorId = MANDOR_PAUJI_UID;
+          } else {
+            const validUuid = isUuidFormat(mandorId) ? mandorId : await getMandorUuid(trimmedUsername);
+            if (validUuid) {
+              mandorId = validUuid;
+            }
           }
 
-          setSuccessToast(`Login berhasil. Selamat datang, ${mandorName}!`);
+          const resolvedDisplayName = resolveMandorDisplayName(mandorName, mandorId, rpcDisplayName);
+          setSuccessToast(`Login berhasil. Selamat datang, ${resolvedDisplayName}!`);
 
           localStorage.setItem('dataku_auth', 'true');
           localStorage.setItem('dataku_user', trimmedUsername);
+          localStorage.setItem('dataku_display_name', resolvedDisplayName);
           localStorage.setItem('dataku_pin', trimmedPin);
           if (mandorId && isUuidFormat(mandorId)) {
             localStorage.setItem('dataku_mandor_id', mandorId);
           }
 
-          loginUser(trimmedUsername, mandorId);
+          loginUser(trimmedUsername, mandorId, resolvedDisplayName);
 
           setTimeout(() => {
             onAuthSuccess();

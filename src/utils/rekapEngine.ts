@@ -224,7 +224,7 @@ export function buildCurrentReportData(
       name: project.name,
       location: project.location,
       owner: project.owner,
-      mandorName: state.currentUser?.name || 'PAUJI',
+      mandorName: state.currentUser?.displayName || state.currentUser?.name || 'FAUJI',
       budget: project.budget,
       startDate: project.startDate
     },

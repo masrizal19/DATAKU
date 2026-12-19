@@ -44,10 +44,7 @@ import { Transaction, Material, MaterialLog, Worker, DailyReport, Project, Mater
 import { buildCurrentReportData, exportReportToExcel, exportReportToCSV } from '../utils/rekapEngine';
 import { PrintPreviewModal } from '../components/PrintPreviewModal';
 import { documentService } from '../services/documentService';
-import { projectService } from '../services/projectService';
-import { transactionService } from '../services/transactionService';
-import { SupabaseWallet } from '../types/supabase';
-import { getMandorUuid, isUuidFormat } from '../services/userService';
+import { getMandorUuid, isUuidFormat, DEFAULT_MANDOR_DISPLAY_NAME, DEFAULT_MANDOR_USERNAME } from '../services/userService';
 import { printSettingsService, DEFAULT_PRINT_SETTINGS } from '../services/printSettingsService';
 import html2canvas from 'html2canvas';
 import JSZip from 'jszip';
@@ -119,252 +116,6 @@ const normalizeColorsOnClonePages = (originalNode: HTMLElement, cloneNode: HTMLE
   }
 };
 
-interface ProjectWalletBudgetModalProps {
-  isOpen: boolean;
-  onClose: () => void;
-  project: Project | null;
-}
-
-const ProjectWalletBudgetModal: React.FC<ProjectWalletBudgetModalProps> = ({
-  isOpen,
-  onClose,
-  project
-}) => {
-  const { state, configureProjectWalletAndBudget, refreshProjects } = useApp();
-  const [availableWallets, setAvailableWallets] = useState<SupabaseWallet[]>([]);
-  const [selectedMode, setSelectedMode] = useState<string>('__CREATE_NEW__');
-  const [manualWalletId, setManualWalletId] = useState<string>('');
-  const [newWalletName, setNewWalletName] = useState<string>('');
-  const [budgetAmount, setBudgetAmount] = useState<number>(0);
-  const [isLoadingWallets, setIsLoadingWallets] = useState<boolean>(false);
-  const [isSaving, setIsSaving] = useState<boolean>(false);
-  const [errorMsg, setErrorMsg] = useState<string>('');
-
-  const dbProjectWallet = project
-    ? state.projectWallets?.find(pw => pw.project_id === project.id && isUuidFormat(pw.wallet_id))
-    : undefined;
-  const activeDbWalletId =
-    (dbProjectWallet?.wallet_id && isUuidFormat(dbProjectWallet.wallet_id) ? dbProjectWallet.wallet_id : null) ||
-    (project?.walletId && isUuidFormat(project.walletId) ? project.walletId : null);
-
-  const loadWalletAndProjectData = React.useCallback(
-    async (preserveForm: boolean) => {
-      if (!project) return;
-      setIsLoadingWallets(true);
-      if (preserveForm) {
-        setErrorMsg('');
-      }
-      try {
-        const [walletRes, freshPw] = await Promise.all([
-          transactionService.getAllWalletsWithStatus(),
-          projectService.getProjectWallet(project.id),
-          preserveForm ? refreshProjects() : Promise.resolve()
-        ]);
-        setAvailableWallets(walletRes.wallets);
-
-        if (walletRes.isSchemaCacheMissing) {
-          setErrorMsg(
-            walletRes.errorMessage ||
-              "PGRST205: Tabel 'public.wallets' belum terbaca di schema cache Supabase."
-          );
-        }
-
-        if (!preserveForm) {
-          const fallbackBudget = Math.max(
-            0,
-            Number(dbProjectWallet?.budget_amount ?? dbProjectWallet?.budget ?? project.budget) || 0
-          );
-          const fallbackWalletId =
-            activeDbWalletId || state.wallets?.find(w => w.projectId === project.id)?.id || '';
-          const freshWalletId =
-            freshPw?.wallet_id && isUuidFormat(freshPw.wallet_id)
-              ? freshPw.wallet_id.trim()
-              : fallbackWalletId;
-          const freshBudget = Math.max(
-            0,
-            Number(freshPw?.budget_amount ?? freshPw?.budget ?? fallbackBudget) || 0
-          );
-          setBudgetAmount(freshBudget);
-
-          if (freshWalletId) {
-            setManualWalletId(freshWalletId);
-            setSelectedMode(
-              walletRes.wallets.some(w => w.id === freshWalletId) ? freshWalletId : '__MANUAL__'
-            );
-          }
-        }
-      } finally {
-        setIsLoadingWallets(false);
-      }
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [project?.id, refreshProjects]
-  );
-
-  useEffect(() => {
-    if (!isOpen || !project) return;
-    setErrorMsg('');
-    const initialBudget = Math.max(
-      0,
-      Number(dbProjectWallet?.budget_amount ?? dbProjectWallet?.budget ?? project.budget) || 0
-    );
-    setBudgetAmount(initialBudget);
-    setNewWalletName(`Kas ${project.name}`);
-    const initialWalletId =
-      activeDbWalletId || state.wallets?.find(w => w.projectId === project.id)?.id || '';
-    setManualWalletId(initialWalletId);
-    setSelectedMode(initialWalletId ? initialWalletId : '__CREATE_NEW__');
-
-    loadWalletAndProjectData(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, project?.id]);
-
-  if (!project) return null;
-
-  const isPgrst205Error = /PGRST205|schema cache/i.test(errorMsg);
-
-  const walletOptions = [
-    { value: '__CREATE_NEW__', label: '+ Buat Wallet Baru Otomatis untuk Proyek Ini' },
-    ...availableWallets.map((w) => {
-      const linkedProjId =
-        w.project_id ||
-        state.projectWallets?.find(pw => pw.wallet_id === w.id)?.project_id ||
-        null;
-      const ownerTag =
-        linkedProjId === project.id
-          ? ' (Proyek Ini)'
-          : linkedProjId
-            ? ' (Terhubung Proyek Lain)'
-            : ' (Belum Terhubung)';
-      return {
-        value: w.id,
-        label: `${w.name || 'Kas Proyek'}${ownerTag} • ${w.id.slice(0, 8)}...`
-      };
-    }),
-    { value: '__MANUAL__', label: 'Masukkan UUID Wallet Secara Manual' }
-  ];
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg('');
-
-    const isCreateNew = selectedMode === '__CREATE_NEW__';
-    const isManual = selectedMode === '__MANUAL__';
-    const chosenWalletId = isCreateNew
-      ? null
-      : isManual
-        ? manualWalletId.trim()
-        : selectedMode;
-
-    if (!isCreateNew && (!chosenWalletId || !isUuidFormat(chosenWalletId))) {
-      setErrorMsg('UUID Wallet tidak valid. Pilih wallet yang tersedia atau buat wallet baru.');
-      return;
-    }
-
-    setIsSaving(true);
-    try {
-      await configureProjectWalletAndBudget({
-        projectId: project.id,
-        walletId: chosenWalletId,
-        budgetAmount: Math.max(0, Number(budgetAmount) || 0),
-        createNewWallet: isCreateNew,
-        newWalletName: newWalletName.trim() || `Kas ${project.name}`
-      });
-      onClose();
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Gagal menyimpan pengaturan wallet & budget proyek.');
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  return (
-    <Modal isOpen={isOpen} onClose={onClose} title="Hubungkan / Atur Wallet & Budget Proyek">
-      <form onSubmit={handleSubmit} className="space-y-4 select-none">
-        <div className="p-3 bg-[#E0F2FE] border-2 border-[#0F172A] rounded-xl text-xs font-bold text-[#0F172A] space-y-1">
-          <p className="uppercase font-chunky text-sm">{project.name}</p>
-          <p className="text-[11px] text-[#0369A1]">
-            Wallet Aktif:{' '}
-            <span className="font-extrabold">
-              {activeDbWalletId ? activeDbWalletId : 'Belum Terhubung (NULL)'}
-            </span>
-          </p>
-        </div>
-
-        <Select
-          label={isLoadingWallets ? 'Sumber Wallet Kas (Memuat...)' : 'Pilih / Hubungkan Wallet Proyek'}
-          value={selectedMode}
-          onChange={(e) => setSelectedMode(e.target.value)}
-          options={walletOptions}
-        />
-
-        {selectedMode === '__CREATE_NEW__' && (
-          <Input
-            label="Nama Wallet Baru"
-            type="text"
-            required
-            value={newWalletName}
-            onChange={(e) => setNewWalletName(e.target.value)}
-            placeholder={`Kas ${project.name}`}
-          />
-        )}
-
-        {selectedMode === '__MANUAL__' && (
-          <Input
-            label="UUID Wallet (public.wallets.id)"
-            type="text"
-            required
-            value={manualWalletId}
-            onChange={(e) => setManualWalletId(e.target.value)}
-            placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-          />
-        )}
-
-        <Input
-          label="Budget Total Proyek (Rupiah)"
-          prefixText="Rp"
-          type="number"
-          min={0}
-          required
-          value={budgetAmount}
-          onChange={(e) => setBudgetAmount(Number(e.target.value))}
-        />
-
-        {errorMsg && (
-          <div className="p-3 bg-[#FEE2E2] border-2 border-[#EF4444] rounded-xl text-xs font-bold text-[#B91C1C] space-y-2">
-            <p>⚠️ {errorMsg}</p>
-            {isPgrst205Error && (
-              <div className="pt-1 border-t border-[#EF4444]/30 space-y-2">
-                <p className="text-[11px] text-[#991B1B] font-semibold">
-                  Jalankan <code className="bg-white/80 px-1 rounded border border-[#EF4444]/30">NOTIFY pgrst, &apos;reload schema&apos;;</code> di Supabase SQL Editor (atau klik Reload Schema Cache di API Settings), lalu klik Coba Lagi.
-                </p>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  type="button"
-                  disabled={isLoadingWallets || isSaving}
-                  onClick={() => loadWalletAndProjectData(true)}
-                >
-                  {isLoadingWallets ? 'Memuat ulang...' : 'Coba Lagi'}
-                </Button>
-              </div>
-            )}
-          </div>
-        )}
-
-        <div className="flex gap-3 pt-2">
-          <Button variant="ghost" className="flex-1" type="button" onClick={onClose} disabled={isSaving}>
-            Batal
-          </Button>
-          <Button variant="secondary" className="flex-1" type="submit" disabled={isSaving}>
-            {isSaving ? 'Menyimpan...' : 'Simpan Wallet & Budget'}
-          </Button>
-        </div>
-      </form>
-    </Modal>
-  );
-};
-
 /// --- VIEW 1: DASHBOARD VIEW ---
 interface DashboardViewProps {
   onQuickAction: (actionType: string) => void;
@@ -378,7 +129,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onEditProject
 }) => {
   const { state, archiveProject } = useApp();
-  const [showWalletBudgetModal, setShowWalletBudgetModal] = useState(false);
   const activeProj = state.projects.find(p => p.id === state.activeProjectId);
 
   if (!activeProj) {
@@ -491,7 +241,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           SELAMAT DATANG,
         </span>
         <h2 className="text-3xl font-chunky text-[#0F172A] uppercase leading-tight">
-          HALO, {state.currentUser?.name || 'PAUJI'}!
+          HALO, {state.currentUser?.displayName || state.currentUser?.name || DEFAULT_MANDOR_DISPLAY_NAME}!
         </h2>
         <p className="text-xs text-[#475569] font-bold mt-2 leading-normal uppercase">
           Senang melihat Anda kembali. Mari catat aktivitas proyek hari ini.
@@ -715,31 +465,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <div className="text-xs font-semibold text-[#475569] space-y-1.5 uppercase">
               <p>📍 LOKASI: <span className="text-[#0F172A] font-bold">{activeProj.location}</span></p>
               <p>📅 TANGGAL MULAI: <span className="text-[#0F172A] font-bold">{formatTanggal(activeProj.startDate)}</span></p>
-              <p>
-                💳 WALLET KAS:{' '}
-                <span className={`font-extrabold px-2 py-0.5 rounded border border-[#0F172A] ${activeWalletId ? 'bg-[#D1FAE5] text-[#065F46]' : 'bg-[#FEF3C7] text-[#92400E]'}`}>
-                  {activeWalletId ? `TERHUBUNG (${activeWalletId.slice(0, 8)}...)` : 'BELUM DIHUBUNGKAN'}
-                </span>
-              </p>
               <p>⏱️ STATUS: <span className="text-[#0284C7] font-extrabold bg-[#E0F2FE] border border-[#0F172A] px-2 py-0.5 rounded">SEDANG BERJALAN</span></p>
             </div>
           </div>
-          <div className="mt-4 space-y-2">
-            <Button variant="secondary" size="sm" fullWidth onClick={() => setShowWalletBudgetModal(true)}>
-              Hubungkan / Atur Wallet & Budget Proyek
-            </Button>
+          <div className="mt-4">
             <Button variant="ghost" fullWidth onClick={() => setTab('proyek')}>
               Ganti Proyek Aktif
             </Button>
           </div>
         </Card>
       </div>
-
-      <ProjectWalletBudgetModal
-        isOpen={showWalletBudgetModal}
-        onClose={() => setShowWalletBudgetModal(false)}
-        project={activeProjWithDbWallet}
-      />
 
       {/* Recent Activity Mini List */}
       <Card>
@@ -3088,7 +2823,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ onAddWorkerClick, onPa
                       <div className="mt-12 grid grid-cols-2 gap-12 text-center text-xs font-bold select-none">
                         <div>
                           <p className="mb-14 text-slate-500 uppercase font-bold text-[9px]">Pemberi Dana (Mandor)</p>
-                          <p className="underline uppercase">{state.currentUser?.name || 'PAUJI'}</p>
+                          <p className="underline uppercase">{state.currentUser?.displayName || state.currentUser?.name || DEFAULT_MANDOR_DISPLAY_NAME}</p>
                           <p className="text-[9px] text-slate-400 font-semibold mt-0.5">DATAKU MANDOR SYSTEM</p>
                         </div>
                         <div>
@@ -3424,10 +3159,6 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
   // Editing state
   const [showEditModal, setShowEditModal] = useState(false);
   const [projectToEdit, setProjectToEdit] = useState<Project | null>(null);
-
-  // Wallet & Budget setup modal state
-  const [showWalletBudgetModal, setShowWalletBudgetModal] = useState(false);
-  const [projectForWalletSetup, setProjectForWalletSetup] = useState<Project | null>(null);
   
   // Edit form fields
   const [editName, setEditName] = useState('');
@@ -3499,11 +3230,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
         {state.projects.map((p) => {
           const isActive = p.id === state.activeProjectId;
           const dbPw = state.projectWallets?.find(pw => pw.project_id === p.id && isUuidFormat(pw.wallet_id));
-          const dbWalletId =
-            (dbPw?.wallet_id && isUuidFormat(dbPw.wallet_id) ? dbPw.wallet_id.trim() : null) ||
-            (p.walletId && isUuidFormat(p.walletId) ? p.walletId.trim() : null);
           const dbBudget = Math.max(0, Number(dbPw?.budget_amount ?? dbPw?.budget ?? p.budget) || 0);
-          const liveProj: Project = { ...p, walletId: dbWalletId, budget: dbBudget };
           
           return (
             <Card
@@ -3529,17 +3256,9 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
                     <p className="flex items-center gap-1"><Calendar className="w-3.5 h-3.5 text-[#64748B]" /> Mulai: {formatTanggal(p.startDate)} s/d {formatTanggal(p.targetDate)}</p>
                   </div>
 
-                  <div className="pt-2 space-y-1">
-                    <div>
-                      <span className="text-[9px] font-extrabold text-[#64748B] uppercase block">BUDGET TOTAL PROYEK</span>
-                      <span className="text-lg font-chunky text-[#0F172A]">{formatRupiah(dbBudget)}</span>
-                    </div>
-                    <p className="text-[10px] font-bold uppercase text-[#64748B]">
-                      Wallet:{' '}
-                      <span className={dbWalletId ? 'text-emerald-700' : 'text-amber-700'}>
-                        {dbWalletId ? `Terhubung (${dbWalletId.slice(0, 8)}...)` : 'Belum terhubung'}
-                      </span>
-                    </p>
+                  <div className="pt-2">
+                    <span className="text-[9px] font-extrabold text-[#64748B] uppercase block">BUDGET TOTAL PROYEK</span>
+                    <span className="text-lg font-chunky text-[#0F172A]">{formatRupiah(dbBudget)}</span>
                   </div>
                 </div>
 
@@ -3554,17 +3273,6 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
                       ✓ Sedang Dibuka
                     </span>
                   )}
-                  
-                  {/* Connect / Configure Wallet & Budget Button */}
-                  <button
-                    onClick={() => {
-                      setProjectForWalletSetup(liveProj);
-                      setShowWalletBudgetModal(true);
-                    }}
-                    className="p-2 border border-[#0F172A]/20 hover:border-[#0284C7] rounded-xl bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#0F172A] font-extrabold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-                  >
-                    💳 Hubungkan / Atur Wallet & Budget Proyek
-                  </button>
 
                   {/* Edit Project Button */}
                   <button
@@ -3686,42 +3394,12 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
             />
           </div>
 
-          <div className="pt-1">
-            <Button
-              variant="ghost"
-              size="sm"
-              fullWidth
-              type="button"
-              onClick={() => {
-                if (!projectToEdit) return;
-                setShowEditModal(false);
-                setProjectForWalletSetup(projectToEdit);
-                setShowWalletBudgetModal(true);
-              }}
-            >
-              💳 Hubungkan / Atur Wallet & Budget Proyek
-            </Button>
-          </div>
-
           <div className="flex gap-3 pt-4">
             <Button variant="ghost" className="flex-1" type="button" onClick={() => setShowEditModal(false)}>Batal</Button>
             <Button variant="secondary" className="flex-1" type="submit">Simpan Perubahan</Button>
           </div>
         </form>
       </Modal>
-
-      <ProjectWalletBudgetModal
-        isOpen={showWalletBudgetModal}
-        onClose={() => {
-          setShowWalletBudgetModal(false);
-          setProjectForWalletSetup(null);
-        }}
-        project={
-          projectForWalletSetup
-            ? state.projects.find(pr => pr.id === projectForWalletSetup.id) || projectForWalletSetup
-            : null
-        }
-      />
 
       {/* SECURITY CONFIRMATION DELETE MODAL */}
       <Modal isOpen={showDeleteModal} onClose={() => setShowDeleteModal(false)} title="🚨 HAPUS PROYEK?">
@@ -3837,7 +3515,9 @@ export const SettingsView: React.FC = () => {
   const [syncingSheets, setSyncingSheets] = useState(false);
 
   // Profile Form States
-  const [profileName, setProfileName] = useState(state.currentUser?.name || 'PAUJI');
+  const [profileName, setProfileName] = useState(
+    state.currentUser?.displayName || state.currentUser?.name || DEFAULT_MANDOR_DISPLAY_NAME
+  );
   const [profilePhone, setProfilePhone] = useState(state.currentUser?.phone || '0812-3456-7890');
   const [profileEmail, setProfileEmail] = useState(state.currentUser?.email || 'pauji.mandor@dataku.com');
   const [profileAddress, setProfileAddress] = useState(state.currentUser?.address || 'Jl. Raya Konstruksi No. 45, Jakarta');
@@ -3850,6 +3530,31 @@ export const SettingsView: React.FC = () => {
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
   const [avatarUploading, setAvatarUploading] = useState(false);
   const [avatarDeleting, setAvatarDeleting] = useState(false);
+
+  useEffect(() => {
+    const nextDisplayName = state.currentUser?.displayName || state.currentUser?.name;
+    if (nextDisplayName) {
+      setProfileName(nextDisplayName);
+    }
+    if (state.currentUser?.phone) setProfilePhone(state.currentUser.phone);
+    if (state.currentUser?.email) setProfileEmail(state.currentUser.email);
+    if (state.currentUser?.address) setProfileAddress(state.currentUser.address);
+    if (state.currentUser?.company) setProfileCompany(state.currentUser.company);
+    if (state.currentUser?.jobTitle) setProfileJobTitle(state.currentUser.jobTitle);
+    if (state.currentUser?.photo !== undefined && !selectedAvatarFile) {
+      setCurrentAvatarUrl(state.currentUser.photo || '');
+    }
+  }, [
+    state.currentUser?.displayName,
+    state.currentUser?.name,
+    state.currentUser?.phone,
+    state.currentUser?.email,
+    state.currentUser?.address,
+    state.currentUser?.company,
+    state.currentUser?.jobTitle,
+    state.currentUser?.photo,
+    selectedAvatarFile
+  ]);
 
   // Hidden Input References
   const cameraInputRef = React.useRef<HTMLInputElement>(null);
@@ -3960,7 +3665,7 @@ export const SettingsView: React.FC = () => {
     e.preventDefault();
     const currentUser_id = (state.currentUser?.id && isUuidFormat(state.currentUser?.id))
       ? state.currentUser.id
-      : ((await getMandorUuid(state.currentUser?.name)) || '');
+      : ((await getMandorUuid(state.currentUser?.username || state.currentUser?.name)) || '');
     let finalPhotoUrl = currentAvatarUrl;
 
     if (isSupabaseConfigured) {
@@ -4065,7 +3770,9 @@ export const SettingsView: React.FC = () => {
         // Update local app context
         updateCurrentUser({
           id: currentUser_id,
+          username: state.currentUser?.username || DEFAULT_MANDOR_USERNAME,
           name: profileName,
+          displayName: profileName,
           phone: profilePhone,
           email: profileEmail,
           address: profileAddress,
@@ -4094,7 +3801,9 @@ export const SettingsView: React.FC = () => {
 
       updateCurrentUser({
         id: currentUser_id,
+        username: state.currentUser?.username || DEFAULT_MANDOR_USERNAME,
         name: profileName,
+        displayName: profileName,
         phone: profilePhone,
         email: profileEmail,
         address: profileAddress,
@@ -4115,7 +3824,7 @@ export const SettingsView: React.FC = () => {
 
     const currentUser_id = (state.currentUser?.id && isUuidFormat(state.currentUser?.id))
       ? state.currentUser.id
-      : ((await getMandorUuid(state.currentUser?.name)) || '');
+      : ((await getMandorUuid(state.currentUser?.username || state.currentUser?.name)) || '');
 
     if (isSupabaseConfigured) {
       setAvatarDeleting(true);
@@ -4153,7 +3862,9 @@ export const SettingsView: React.FC = () => {
         // 4. Refresh profile locally
         updateCurrentUser({
           id: currentUser_id,
+          username: state.currentUser?.username || DEFAULT_MANDOR_USERNAME,
           name: profileName,
+          displayName: profileName,
           phone: profilePhone,
           email: profileEmail,
           address: profileAddress,
@@ -4177,7 +3888,9 @@ export const SettingsView: React.FC = () => {
 
       updateCurrentUser({
         id: currentUser_id,
+        username: state.currentUser?.username || DEFAULT_MANDOR_USERNAME,
         name: profileName,
+        displayName: profileName,
         phone: profilePhone,
         email: profileEmail,
         address: profileAddress,

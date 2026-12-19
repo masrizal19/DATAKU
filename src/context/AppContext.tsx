@@ -16,7 +16,12 @@ import { transactionService, mapSupabaseTransactionToApp } from '../services/tra
 import { materialService, mapSupabaseMaterialToApp, mapSupabaseMaterialLogToApp } from '../services/materialService';
 import { reportService, mapSupabaseDailyReportToApp } from '../services/reportService';
 import { fundService } from '../services/fundService';
-import { getMandorUuid } from '../services/userService';
+import {
+  getMandorUuid,
+  MANDOR_PAUJI_UID,
+  DEFAULT_MANDOR_USERNAME,
+  resolveMandorDisplayName
+} from '../services/userService';
 import { isUuidFormat } from '../utils/uuid';
 import { AppState, User, Project, Transaction, WalletTransfer, Wallet, Material, MaterialLog, Worker, MasterWorker, DailyReport, Notification, MaterialCategory, AppIdentityConfig } from '../types';
 import { identityService, DEFAULT_IDENTITY_CONFIG } from '../services/identityService';
@@ -39,7 +44,7 @@ interface AppContextType {
   masterWorkers: MasterWorker[];
   loadWorkers: () => Promise<void>;
   addNextWeek: () => Promise<void>;
-  loginUser: (emailOrPhone: string, mandorIdFromAuth?: string) => void;
+  loginUser: (emailOrPhone: string, mandorIdFromAuth?: string, displayNameFromAuth?: string) => void;
   logoutUser: () => void;
   addProject: (proj: Omit<Project, 'id' | 'isArchived' | 'isActive'>) => Promise<void>;
   refreshProjects: () => Promise<void>;
@@ -89,16 +94,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [state, setState] = useState<AppState>(() => {
     const isAuthenticated = localStorage.getItem("dataku_auth") === "true";
-    const loggedUser = localStorage.getItem("dataku_user") || "PAUJI";
+    const loggedUsername = (localStorage.getItem("dataku_user") || DEFAULT_MANDOR_USERNAME).trim();
     const savedActiveProject = localStorage.getItem(ACTIVE_PROJECT_KEY) || null;
 
     const storedMandorId = localStorage.getItem("dataku_mandor_id");
-    const initialMandorId = (storedMandorId && isUuidFormat(storedMandorId)) ? storedMandorId : '';
+    const initialMandorId = (storedMandorId && isUuidFormat(storedMandorId))
+      ? storedMandorId
+      : (loggedUsername.toUpperCase() === DEFAULT_MANDOR_USERNAME ? MANDOR_PAUJI_UID : '');
+    const initialDisplayName = resolveMandorDisplayName(
+      localStorage.getItem("dataku_display_name") || loggedUsername,
+      initialMandorId
+    );
 
     return {
       currentUser: isAuthenticated ? {
         id: initialMandorId,
-        name: loggedUser,
+        username: loggedUsername,
+        displayName: initialDisplayName,
+        name: initialDisplayName,
         photo: 'https://images.unsplash.com/photo-1560250097-0b93528c311a?w=150&auto=format&fit=crop&q=80',
         phone: '0812-3456-7890',
         email: 'pauji.mandor@dataku.com'
@@ -147,10 +160,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setState(prev => {
       if (!prev.currentUser) return prev;
 
-      const updatedUser = {
+      const resolvedUid = dbRow.mandor_id || prev.currentUser.id;
+      const authUsername =
+        prev.currentUser.username ||
+        localStorage.getItem('dataku_user') ||
+        DEFAULT_MANDOR_USERNAME;
+      const nextDisplayName = resolveMandorDisplayName(
+        dbRow.full_name || dbRow.username || prev.currentUser.displayName || prev.currentUser.name,
+        resolvedUid,
+        dbRow.display_name || dbRow.settings?.display_name
+      );
+
+      const updatedUser: User = {
         ...prev.currentUser,
-        id: dbRow.mandor_id || prev.currentUser.id,
-        name: dbRow.full_name || dbRow.username || prev.currentUser.name || 'PAUJI',
+        id: resolvedUid,
+        username: authUsername,
+        displayName: nextDisplayName,
+        name: nextDisplayName,
         photo: dbRow.settings?.avatar_url || dbRow.avatar_url || dbRow.logo_url || prev.currentUser.photo || 'https://images.unsplash.com/photo-1560250097-0b93528c311a?w=150&auto=format&fit=crop&q=80',
         phone: dbRow.phone || prev.currentUser.phone || '0812-3456-7890',
         email: dbRow.email || prev.currentUser.email || 'pauji.mandor@dataku.com',
@@ -161,6 +187,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const hasChanged = 
         prev.currentUser.name !== updatedUser.name ||
+        prev.currentUser.displayName !== updatedUser.displayName ||
+        prev.currentUser.username !== updatedUser.username ||
         prev.currentUser.phone !== updatedUser.phone ||
         prev.currentUser.email !== updatedUser.email ||
         prev.currentUser.address !== updatedUser.address ||
@@ -169,8 +197,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         prev.currentUser.photo !== updatedUser.photo;
 
       if (hasChanged) {
-        if (updatedUser.name) {
-          localStorage.setItem("dataku_user", updatedUser.name);
+        if (updatedUser.displayName) {
+          localStorage.setItem("dataku_display_name", updatedUser.displayName);
         }
         return {
           ...prev,
@@ -765,22 +793,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }));
   };
 
-  const loginUser = (username: string, mandorIdFromAuth?: string) => {
+  const loginUser = (username: string, mandorIdFromAuth?: string, displayNameFromAuth?: string) => {
+    const authUsername = (username || DEFAULT_MANDOR_USERNAME).trim().toUpperCase();
     localStorage.setItem("dataku_auth", "true");
-    localStorage.setItem("dataku_user", username);
-    if (mandorIdFromAuth && isUuidFormat(mandorIdFromAuth)) {
-      localStorage.setItem("dataku_mandor_id", mandorIdFromAuth);
+    localStorage.setItem("dataku_user", authUsername);
+    const preferredUid =
+      authUsername === DEFAULT_MANDOR_USERNAME
+        ? MANDOR_PAUJI_UID
+        : (mandorIdFromAuth && isUuidFormat(mandorIdFromAuth) ? mandorIdFromAuth : '');
+    if (preferredUid && isUuidFormat(preferredUid)) {
+      localStorage.setItem("dataku_mandor_id", preferredUid);
     }
     const storedId = localStorage.getItem("dataku_mandor_id");
     const validMandorId = (storedId && isUuidFormat(storedId))
       ? storedId
-      : (mandorIdFromAuth && isUuidFormat(mandorIdFromAuth)) ? mandorIdFromAuth : '';
+      : preferredUid;
+    const resolvedDisplayName = resolveMandorDisplayName(authUsername, validMandorId, displayNameFromAuth);
+    localStorage.setItem("dataku_display_name", resolvedDisplayName);
 
     setState(prev => ({
       ...prev,
       currentUser: {
         id: validMandorId,
-        name: username,
+        username: authUsername,
+        displayName: resolvedDisplayName,
+        name: resolvedDisplayName,
         photo: 'https://images.unsplash.com/photo-1560250097-0b93528c311a?w=150&auto=format&fit=crop&q=80',
         phone: '0812-3456-7890',
         email: 'pauji.mandor@dataku.com'
@@ -792,6 +829,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const logoutUser = () => {
     localStorage.removeItem("dataku_auth");
     localStorage.removeItem("dataku_user");
+    localStorage.removeItem("dataku_display_name");
     localStorage.removeItem("dataku_mandor_id");
     localStorage.removeItem(ACTIVE_PROJECT_KEY);
     setState(prev => ({ ...prev, currentUser: null, projects: [], projectWallets: [], activeProjectId: null }));
@@ -801,7 +839,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // 1. BUAT PROYEK BARU
   const addProject = async (proj: Omit<Project, 'id' | 'isArchived' | 'isActive'>) => {
     try {
-      const mandorUuid = await getMandorUuid(state.currentUser?.name);
+      const mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
       const initialBudget = Math.max(0, Number(proj.budget) || 0);
       const created = await projectService.createProject({
         name: proj.name,
@@ -846,7 +884,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       let mandorUuid = state.currentUser?.id;
       if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-        mandorUuid = await getMandorUuid(state.currentUser?.name);
+        mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
       }
       const normalizedBudget = Math.max(0, Number(proj.budget) || 0);
       const updated = await projectService.updateProject(proj.id, {
@@ -889,7 +927,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     let mandorUuid = state.currentUser?.id;
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-      mandorUuid = await getMandorUuid(state.currentUser?.name);
+      mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
     }
 
     const safeBudget = Math.max(0, Number(params.budgetAmount) || 0);
@@ -989,7 +1027,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const activeProjId = state.activeProjectId;
     let mandorUuid = state.currentUser?.id;
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-      mandorUuid = await getMandorUuid(state.currentUser?.name);
+      mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
     }
 
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
@@ -1095,7 +1133,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const activeProjId = state.activeProjectId;
     let mandorUuid = state.currentUser?.id;
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-      mandorUuid = await getMandorUuid(state.currentUser?.name);
+      mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
     }
 
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
@@ -1184,7 +1222,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const activeProjId = state.activeProjectId;
     let mandorUuid = state.currentUser?.id;
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-      mandorUuid = await getMandorUuid(state.currentUser?.name);
+      mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
     }
 
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
@@ -1319,7 +1357,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const activeProjId = state.activeProjectId;
     let mandorUuid = state.currentUser?.id;
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-      mandorUuid = await getMandorUuid(state.currentUser?.name);
+      mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
     }
 
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
@@ -1399,7 +1437,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const activeProjId = state.activeProjectId;
     let mandorUuid = state.currentUser?.id;
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-      mandorUuid = await getMandorUuid(state.currentUser?.name);
+      mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
     }
 
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
@@ -1483,7 +1521,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     let mandorUuid = state.currentUser?.id;
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-      mandorUuid = await getMandorUuid(state.currentUser?.name);
+      mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
     }
 
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
@@ -1626,7 +1664,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
     const activeProjId = state.activeProjectId;
-    const mandorUuid = await getMandorUuid(state.currentUser?.name);
+    const mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
 
     try {
       if (isSupabaseConfigured) {
@@ -1704,7 +1742,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const activeProjId = state.activeProjectId;
     let mandorUuid = state.currentUser?.id;
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-      mandorUuid = await getMandorUuid(state.currentUser?.name);
+      mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
     }
 
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
@@ -1751,7 +1789,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const activeProjId = state.activeProjectId;
         let mandorUuid = state.currentUser?.id;
         if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-          mandorUuid = await getMandorUuid(state.currentUser?.name);
+          mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
         }
         const activeProj = activeProjId ? state.projects.find(p => p.id === activeProjId) : null;
         const dbPwWalletId = activeProjId ? (state.projectWallets?.find(pw => pw.project_id === activeProjId && isUuidFormat(pw.wallet_id))?.wallet_id || null) : null;
@@ -1839,7 +1877,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const activeProjId = state.activeProjectId;
         let mandorUuid = state.currentUser?.id;
         if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-          mandorUuid = await getMandorUuid(state.currentUser?.name);
+          mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
         }
         const activeProj = activeProjId ? state.projects.find(p => p.id === activeProjId) : null;
         const dbPwWalletId = activeProjId ? (state.projectWallets?.find(pw => pw.project_id === activeProjId && isUuidFormat(pw.wallet_id))?.wallet_id || null) : null;
@@ -1901,7 +1939,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const activeProjId = state.activeProjectId || existingLog.projectId;
         let mandorUuid = state.currentUser?.id;
         if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-          mandorUuid = await getMandorUuid(state.currentUser?.name);
+          mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
         }
         const activeProj = activeProjId ? state.projects.find(p => p.id === activeProjId) : null;
         const preferredWalletId = activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
@@ -2244,17 +2282,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateCurrentUser = async (user: User) => {
+    const authUsername =
+      user.username ||
+      state.currentUser?.username ||
+      localStorage.getItem("dataku_user") ||
+      DEFAULT_MANDOR_USERNAME;
+    const resolvedDisplayName = resolveMandorDisplayName(
+      user.displayName || user.name,
+      user.id || state.currentUser?.id,
+      user.displayName || user.name
+    );
+    const normalizedUser: User = {
+      ...user,
+      username: authUsername,
+      displayName: resolvedDisplayName,
+      name: resolvedDisplayName
+    };
     setState(prev => ({
       ...prev,
-      currentUser: user
+      currentUser: normalizedUser
     }));
-    localStorage.setItem("dataku_user", user.name);
+    localStorage.setItem("dataku_user", authUsername);
+    localStorage.setItem("dataku_display_name", resolvedDisplayName);
 
-    if (isSupabaseConfigured && user.id) {
+    if (isSupabaseConfigured && normalizedUser.id) {
       try {
-        await appSettingsService.saveSettings(user.id, identityConfig, printSettings, user);
+        await appSettingsService.saveSettings(normalizedUser.id, identityConfig, printSettings, normalizedUser);
         // Refetch and re-apply newest settings record to ensure state is single-source
-        const dbRow = await appSettingsService.fetchSettings(user.id);
+        const dbRow = await appSettingsService.fetchSettings(normalizedUser.id);
         if (dbRow) applySettingsToState(dbRow);
       } catch (err) {
         console.error('[DATAKU] Failed to sync updated profile to app_settings:', err);

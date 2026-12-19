@@ -7,6 +7,8 @@ import type { SupabaseProjectWallet } from './supabase';
 
 export interface User {
   id?: string;
+  username?: string;
+  displayName?: string;
   name: string;
   photo: string;
   phone: string;
