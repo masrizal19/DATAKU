@@ -25,6 +25,7 @@ export const API_ENDPOINTS = {
   WEEKS: '/weeks.php',
   TRANSACTIONS: '/transactions.php',
   REORDER: '/reorder.php',
+  DELETE: '/delete.php',
   UPLOAD: '/upload.php'
 } as const;
 
@@ -125,6 +126,7 @@ export interface RequestOptions {
   headers?: Record<string, string>;
   timeoutMs?: number;
   skipAuth?: boolean;
+  skipMethodOverrideHeader?: boolean;
 }
 
 export async function apiRequest<T = any>(endpoint: string, options: RequestOptions = {}): Promise<T> {
@@ -134,7 +136,8 @@ export async function apiRequest<T = any>(endpoint: string, options: RequestOpti
     body,
     headers = {},
     timeoutMs = 20000,
-    skipAuth = false
+    skipAuth = false,
+    skipMethodOverrideHeader = false
   } = options;
 
   const requestedMethod = method.toUpperCase() as 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -155,7 +158,7 @@ export async function apiRequest<T = any>(endpoint: string, options: RequestOpti
     ...headers
   };
 
-  if (isOverriddenMethod) {
+  if (isOverriddenMethod && !skipMethodOverrideHeader) {
     reqHeaders['X-HTTP-Method-Override'] = requestedMethod;
   }
 
@@ -372,6 +375,13 @@ export const apiClient = {
       method: 'POST',
       body: payload,
       timeoutMs: 60000
+    });
+  },
+
+  deleteEntity<T = any>(entity: string, id: string, hard = true) {
+    return apiRequest<T>(API_ENDPOINTS.DELETE, {
+      method: 'POST',
+      body: { entity, id, hard }
     });
   },
 

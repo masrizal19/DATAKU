@@ -142,7 +142,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <p className="text-xs text-[#64748B] font-bold max-w-sm mb-6 uppercase">
           Anda perlu membuat atau memilih proyek aktif terlebih dahulu untuk mulai mencatat keuangan dan material.
         </p>
-        <Button variant="secondary" onClick={() => setTab('proyek')}>
+        <Button variant="secondary" onClick={() => onQuickAction('buat_proyek')}>
           <Plus className="w-4.5 h-4.5" /> Buat Proyek Baru
         </Button>
       </div>
@@ -3203,7 +3203,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
         {state.projects.length === 0 && (
           <div className="text-center py-16 bg-white border-2 border-dashed border-[#0F172A]/20 rounded-2xl p-8 select-none">
             <Briefcase className="w-10 h-10 text-[#64748B] mx-auto opacity-40 mb-3" />
-            <h3 className="text-base font-chunky text-[#0F172A] uppercase mb-1">Belum Ada Proyek Terdaftar</h3>
+            <h3 className="text-base font-chunky text-[#0F172A] uppercase mb-1">Belum Ada Proyek Aktif</h3>
             <p className="text-[10px] text-[#94A3B8] font-bold uppercase mb-4">Mulai bangun karir Mandor dengan mendaftarkan proyek pertama Anda.</p>
             <Button variant="secondary" onClick={onCreateProjectClick}>
               + Buat Proyek Baru

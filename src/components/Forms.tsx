@@ -5,7 +5,7 @@
 
 import React, { useState, useRef } from 'react';
 import { Button, Input, TextArea, Select } from './Common';
-import { Camera, Image, Check, Trash2, Sliders, DollarSign, Calendar, MapPin, Hammer, CloudSun, RefreshCw } from 'lucide-react';
+import { Camera, Image, Check, Trash2, Sliders, DollarSign, Calendar, MapPin, Hammer, CloudSun, RefreshCw, Loader2 } from 'lucide-react';
 import { MaterialCategory } from '../types';
 import { storageService } from '../services/storageService';
 import { getJakartaDateString, getJakartaTimeInputString, combineDateTime, getTransactionPeriodMetadata } from '../utils/datetime';
@@ -267,7 +267,7 @@ export const PhotoSelector: React.FC<PhotoSelectorProps> = ({
 
 // --- FORM 1: BUAT PROYEK BARU ---
 interface ProyekFormProps {
-  onSubmit: (data: { name: string; owner: string; location: string; startDate: string; targetDate: string; budget: number; notes: string }) => void;
+  onSubmit: (data: { name: string; owner: string; location: string; startDate: string; targetDate: string; budget: number; notes: string }) => void | Promise<void>;
   onCancel: () => void;
 }
 
@@ -280,41 +280,64 @@ export const ProyekForm: React.FC<ProyekFormProps> = ({ onSubmit, onCancel }) =>
   const [budget, setBudget] = useState('');
   const [notes, setNotes] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const normalizeYmd = (val: string) => {
+    const trimmed = val.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    const d = new Date(trimmed);
+    return !isNaN(d.getTime()) ? d.toISOString().substring(0, 10) : new Date().toISOString().substring(0, 10);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name || !owner || !location || !budget) {
+    if (isSubmitting) return;
+    setError(null);
+
+    if (!name.trim() || !owner.trim() || !location.trim() || !budget.trim()) {
       setError('Mohon lengkapi semua kolom wajib (*)');
       return;
     }
-    const parsedBudget = parseFloat(budget.replace(/\D/g, ''));
-    if (isNaN(parsedBudget) || parsedBudget <= 0) {
+    const parsedBudget = Number(budget.replace(/\D/g, ''));
+    if (!Number.isFinite(parsedBudget) || parsedBudget <= 0) {
       setError('Budget harus berupa angka positif');
       return;
     }
 
-    onSubmit({
-      name,
-      owner,
-      location,
-      startDate,
-      targetDate: targetDate || new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString().substring(0, 10), // default 3 bulan
-      budget: parsedBudget,
-      notes
-    });
+    const normalizedStart = normalizeYmd(startDate);
+    const normalizedEnd = targetDate
+      ? normalizeYmd(targetDate)
+      : new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString().substring(0, 10);
+
+    setIsSubmitting(true);
+    try {
+      await onSubmit({
+        name: name.trim(),
+        owner: owner.trim(),
+        location: location.trim(),
+        startDate: normalizedStart,
+        targetDate: normalizedEnd,
+        budget: parsedBudget,
+        notes: notes.trim()
+      });
+    } catch (err: any) {
+      setError(err?.message || 'Gagal menyimpan proyek ke server.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4 pr-1">
       {error && <div className="p-3 bg-red-100 border border-red-400 text-red-700 text-xs font-bold rounded-xl">⚠️ {error}</div>}
       
-      <Input label="Nama Proyek *" type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="Contoh: Pembangunan Ruko 3 Pintu" />
-      <Input label="Nama Pemilik *" type="text" value={owner} onChange={(e) => setOwner(e.target.value)} placeholder="Contoh: Bpk. Gunawan" />
-      <Input label="Lokasi Proyek *" type="text" value={location} onChange={(e) => setLocation(e.target.value)} placeholder="Contoh: Jl. Ringroad No. 12, Medan" />
+      <Input label="Nama Proyek *" type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="Contoh: Pembangunan Ruko 3 Pintu" disabled={isSubmitting} />
+      <Input label="Nama Pemilik *" type="text" value={owner} onChange={(e) => setOwner(e.target.value)} placeholder="Contoh: Bpk. Gunawan" disabled={isSubmitting} />
+      <Input label="Lokasi Proyek *" type="text" value={location} onChange={(e) => setLocation(e.target.value)} placeholder="Contoh: Jl. Ringroad No. 12, Medan" disabled={isSubmitting} />
       
       <div className="grid grid-cols-2 gap-3">
-        <Input label="Tanggal Mulai *" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
-        <Input label="Target Selesai" type="date" value={targetDate} onChange={(e) => setTargetDate(e.target.value)} />
+        <Input label="Tanggal Mulai *" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} disabled={isSubmitting} />
+        <Input label="Target Selesai" type="date" value={targetDate} onChange={(e) => setTargetDate(e.target.value)} disabled={isSubmitting} />
       </div>
 
       <Input
@@ -327,13 +350,23 @@ export const ProyekForm: React.FC<ProyekFormProps> = ({ onSubmit, onCancel }) =>
         }}
         prefixText="Rp"
         placeholder="150.000.000"
+        disabled={isSubmitting}
       />
 
-      <TextArea label="Catatan Tambahan" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Tulis catatan penting pengerjaan di sini..." />
+      <TextArea label="Catatan Tambahan" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Tulis catatan penting pengerjaan di sini..." disabled={isSubmitting} />
 
       <div className="flex gap-3 pt-2 select-none">
-        <Button variant="ghost" type="button" className="flex-1" onClick={onCancel}>Batal</Button>
-        <Button variant="secondary" type="submit" className="flex-1">Simpan Proyek</Button>
+        <Button variant="ghost" type="button" className="flex-1" onClick={onCancel} disabled={isSubmitting}>Batal</Button>
+        <Button variant="secondary" type="submit" className="flex-1" disabled={isSubmitting}>
+          {isSubmitting ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              Menyimpan...
+            </>
+          ) : (
+            'Simpan Proyek'
+          )}
+        </Button>
       </div>
     </form>
   );

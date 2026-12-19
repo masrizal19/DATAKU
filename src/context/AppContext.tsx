@@ -101,49 +101,45 @@ const AppContext = createContext<AppContextType | undefined>(undefined);
 const LOCAL_STORAGE_KEY = 'DATAKU_APP_STATE';
 const ACTIVE_PROJECT_KEY = 'dataku_active_project_id';
 
-function loadCachedState(): Partial<AppState> | null {
+function clearStaleProjectCache(): void {
   try {
-    const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : null;
+    localStorage.removeItem(LOCAL_STORAGE_KEY);
   } catch {
-    return null;
+    // Abaikan jika penyimpanan browser tidak tersedia
   }
 }
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, setState] = useState<AppState>(() => {
-    const cached = loadCachedState();
+    clearStaleProjectCache();
     const isAuthenticated = localStorage.getItem('dataku_auth') === 'true';
     const loggedUser = localStorage.getItem('dataku_user') || '';
-    const savedActiveProject = localStorage.getItem(ACTIVE_PROJECT_KEY) || cached?.activeProjectId || null;
     const storedMandorId = localStorage.getItem('dataku_mandor_id') || '';
 
     const currentUser: User | null = isAuthenticated
       ? {
-          id: storedMandorId || cached?.currentUser?.id || '',
-          name: loggedUser || cached?.currentUser?.name || '',
-          photo: cached?.currentUser?.photo || '',
-          phone: cached?.currentUser?.phone || '',
-          email: cached?.currentUser?.email || '',
-          address: cached?.currentUser?.address || '',
-          company: cached?.currentUser?.company || '',
-          jobTitle: cached?.currentUser?.jobTitle || ''
+          id: storedMandorId,
+          name: loggedUser,
+          photo: '',
+          phone: '',
+          email: '',
+          address: '',
+          company: '',
+          jobTitle: ''
         }
       : null;
 
     return {
       currentUser,
-      projects: Array.isArray(cached?.projects) ? cached!.projects : [],
-      activeProjectId: savedActiveProject,
-      transactions: Array.isArray(cached?.transactions) ? cached!.transactions : [],
-      materials: Array.isArray(cached?.materials) ? cached!.materials : [],
-      materialLogs: Array.isArray(cached?.materialLogs) ? cached!.materialLogs : [],
-      workers: Array.isArray(cached?.workers) ? cached!.workers : [],
-      dailyReports: Array.isArray(cached?.dailyReports) ? cached!.dailyReports : [],
-      notifications: Array.isArray(cached?.notifications) ? cached!.notifications : [],
-      projectWeeks: Array.isArray(cached?.projectWeeks) ? cached!.projectWeeks : []
+      projects: [],
+      activeProjectId: null,
+      transactions: [],
+      materials: [],
+      materialLogs: [],
+      workers: [],
+      dailyReports: [],
+      notifications: [],
+      projectWeeks: []
     };
   });
 
@@ -156,15 +152,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     activeProjectIdRef.current = state.activeProjectId;
   }, [state.activeProjectId]);
-
-  // Persist snapshot to localStorage cache so backup/restore and offline inspection stay safe
-  useEffect(() => {
-    try {
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // Abaikan jika kuota penyimpanan browser penuh
-    }
-  }, [state]);
 
   const dismissToast = useCallback(() => {
     setActiveToast(null);
@@ -438,6 +425,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const mapped = data.map(p => mapApiProjectToProject(p, storedActiveId));
 
       if (mapped.length === 0) {
+        localStorage.removeItem(ACTIVE_PROJECT_KEY);
+        setMasterWorkers([]);
+        setState(prev => ({
+          ...prev,
+          projects: [],
+          activeProjectId: null,
+          transactions: [],
+          materials: [],
+          materialLogs: [],
+          workers: [],
+          dailyReports: [],
+          projectWeeks: []
+        }));
         return;
       }
 
@@ -532,32 +532,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const addProject = async (proj: Omit<Project, 'id' | 'isArchived' | 'isActive'>) => {
     try {
-      const mandorId = state.currentUser?.id || (await getMandorUuid(state.currentUser?.name));
       const created = await projectService.createProject({
         name: proj.name,
         owner_name: proj.owner,
         location: proj.location,
         start_date: proj.startDate,
-        target_date: proj.targetDate,
+        end_date: proj.targetDate,
         budget: Number(proj.budget) || 0,
         description: proj.notes || '',
-        status: 'active',
-        created_by: mandorId
+        status: 'active'
       });
 
-      const mapped = mapApiProjectToProject(created, created.id);
-      localStorage.setItem(ACTIVE_PROJECT_KEY, mapped.id);
-      setState(prev => ({
-        ...prev,
-        activeProjectId: mapped.id,
-        projects: [
-          { ...mapped, isActive: true },
-          ...prev.projects.map(p => ({ ...p, isActive: false }))
-        ]
-      }));
+      const newProjectId = String(created.id);
+      localStorage.setItem(ACTIVE_PROJECT_KEY, newProjectId);
+
+      // Persist active_project_id ke backend via POST /setting.php
+      try {
+        await apiClient.post(API_ENDPOINTS.SETTING, {
+          active_project_id: newProjectId,
+          settings: {
+            active_project_id: newProjectId
+          }
+        });
+      } catch (settingErr) {
+        console.warn('[DATAKU] Gagal menyimpan active_project_id ke /setting.php:', settingErr);
+      }
+
+      // Refresh daftar proyek langsung dari database GET /projects.php
+      await loadProjects();
       triggerNotification(`Proyek "${created.name}" berhasil disimpan.`, 'INFO');
     } catch (err: any) {
-      triggerNotification(`Gagal membuat proyek: ${err?.message || 'Kesalahan server'}`, 'ALERT');
+      triggerNotification(err?.message || 'Gagal membuat proyek di server.', 'ALERT');
       throw err;
     }
   };
@@ -578,7 +583,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         'INFO'
       );
     } catch (err: any) {
-      triggerNotification(`Gagal mengubah status proyek: ${err?.message || 'Kesalahan server'}`, 'ALERT');
+      triggerNotification(err?.message || 'Gagal mengubah status proyek.', 'ALERT');
       throw err;
     }
   };
@@ -590,39 +595,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         owner_name: proj.owner,
         location: proj.location,
         start_date: proj.startDate,
-        target_date: proj.targetDate,
+        end_date: proj.targetDate,
         budget: proj.budget,
         description: proj.notes,
         status: proj.isArchived ? 'archived' : 'active'
       });
-      setState(prev => ({
-        ...prev,
-        projects: prev.projects.map(p => (p.id === proj.id ? proj : p))
-      }));
+      await loadProjects();
       triggerNotification(`Proyek "${proj.name}" berhasil diperbarui.`, 'INFO');
     } catch (err: any) {
-      triggerNotification(`Gagal memperbarui proyek: ${err?.message || 'Kesalahan server'}`, 'ALERT');
+      triggerNotification(err?.message || 'Gagal memperbarui proyek.', 'ALERT');
       throw err;
     }
   };
 
   const deleteProject = async (id: string) => {
     try {
-      await projectService.deleteProject(id);
-      setState(prev => {
-        const remaining = prev.projects.filter(p => p.id !== id);
-        const nextActive = prev.activeProjectId === id ? remaining[0]?.id || null : prev.activeProjectId;
-        if (nextActive) localStorage.setItem(ACTIVE_PROJECT_KEY, nextActive);
-        else localStorage.removeItem(ACTIVE_PROJECT_KEY);
-        return {
-          ...prev,
-          projects: remaining.map(p => ({ ...p, isActive: p.id === nextActive })),
-          activeProjectId: nextActive
-        };
-      });
+      await projectService.deleteProject(id, true);
+      const remaining = state.projects.filter(p => p.id !== id);
+      const nextActive = state.activeProjectId === id ? remaining[0]?.id || null : state.activeProjectId;
+      if (nextActive) {
+        localStorage.setItem(ACTIVE_PROJECT_KEY, nextActive);
+      } else {
+        localStorage.removeItem(ACTIVE_PROJECT_KEY);
+      }
+      apiClient
+        .post(API_ENDPOINTS.SETTING, {
+          active_project_id: nextActive,
+          settings: { active_project_id: nextActive }
+        })
+        .catch(() => {});
+
+      await loadProjects();
       triggerNotification('Proyek berhasil dihapus.', 'INFO');
     } catch (err: any) {
-      triggerNotification(`Gagal menghapus proyek: ${err?.message || 'Kesalahan server'}`, 'ALERT');
+      triggerNotification(err?.message || 'Gagal menghapus proyek.', 'ALERT');
       throw err;
     }
   };

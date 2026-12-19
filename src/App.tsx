@@ -473,12 +473,8 @@ const MainAppContent: React.FC = () => {
         {activeSheet === 'buat_proyek' && (
           <ProyekForm
             onSubmit={async (data) => {
-              try {
-                await addProject(data);
-                setActiveSheet(null);
-              } catch {
-                // error is notified through toast
-              }
+              await addProject(data);
+              setActiveSheet(null);
             }}
             onCancel={() => setActiveSheet(null)}
           />
