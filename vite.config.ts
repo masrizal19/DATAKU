@@ -6,16 +6,10 @@ import { defineConfig, loadEnv } from 'vite';
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
 
-  const supabaseUrl = (
-    process.env.VITE_SUPABASE_URL ||
-    env.VITE_SUPABASE_URL ||
-    ''
-  ).trim();
-
-  const supabaseKey = (
-    process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-    env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-    ''
+  const apiBaseUrl = (
+    process.env.VITE_API_BASE_URL ||
+    env.VITE_API_BASE_URL ||
+    'https://dataku.mkverse.my.id/api'
   ).trim();
 
   // Custom domain production (https://dataku.mkverse.my.id) is served from root '/'.
@@ -31,8 +25,7 @@ export default defineConfig(({ mode }) => {
       },
     },
     define: {
-      'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(supabaseUrl),
-      'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY': JSON.stringify(supabaseKey),
+      'import.meta.env.VITE_API_BASE_URL': JSON.stringify(apiBaseUrl),
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.

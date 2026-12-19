@@ -1,4 +1,9 @@
-import { supabase, isSupabaseConfigured } from '../lib/supabase';
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { apiClient } from '../lib/apiClient';
 
 export interface DocumentMetadata {
   id?: string;
@@ -11,47 +16,37 @@ export interface DocumentMetadata {
 }
 
 export const documentService = {
-  /**
-   * Upload file (JPG, JPEG, PNG, WEBP, PDF) to Supabase Storage.
-   * Falls back to Data URL if storage bucket is not created or restricted.
-   */
   async uploadDocument(
     file: File,
     category: 'SLIP_GAJI' | 'BUKTI_PEMBAYARAN' | 'MATERIAL' | 'LAPORAN' = 'BUKTI_PEMBAYARAN'
   ): Promise<DocumentMetadata> {
     const uploadedAt = new Date().toISOString();
-    const cleanFileName = `${Date.now()}_${file.name.replace(/[^a-zA-Z0-9.-]/g, '_')}`;
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('category', category);
 
-    if (isSupabaseConfigured) {
-      try {
-        const { data, error } = await supabase.storage
-          .from('dataku_documents')
-          .upload(cleanFileName, file, { upsert: true });
-
-        if (!error && data?.path) {
-          const { data: publicUrlData } = supabase.storage
-            .from('dataku_documents')
-            .getPublicUrl(data.path);
-
-          return {
-            fileName: file.name,
-            fileType: file.type || 'application/octet-stream',
-            fileUrl: publicUrlData.publicUrl,
-            fileSize: file.size,
-            uploadedAt,
-            category
-          };
-        }
-      } catch (err) {
-        console.warn('Supabase storage upload fallback to Data URL:', err);
+    try {
+      const res = await apiClient.upload<any>('/upload.php', formData);
+      const uploadedUrl = res?.url || res?.file_url || res?.data?.url || res?.data?.file_url;
+      if (uploadedUrl) {
+        return {
+          id: res?.id || res?.data?.id,
+          fileName: file.name,
+          fileType: file.type || 'application/octet-stream',
+          fileUrl: uploadedUrl,
+          fileSize: file.size,
+          uploadedAt,
+          category
+        };
       }
+    } catch (err) {
+      console.warn('[documentService] Upload ke cPanel gagal, menggunakan Data URL lokal:', err);
     }
 
-    // Fallback: Read as Data URL (base64) so file works immediately cross-device / local
     const dataUrl = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(reader.result as string);
-      reader.onerror = (err) => reject(err);
+      reader.onerror = err => reject(err);
       reader.readAsDataURL(file);
     });
 

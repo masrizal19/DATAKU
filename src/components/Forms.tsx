@@ -7,7 +7,7 @@ import React, { useState, useRef } from 'react';
 import { Button, Input, TextArea, Select } from './Common';
 import { Camera, Image, Check, Trash2, Sliders, DollarSign, Calendar, MapPin, Hammer, CloudSun, RefreshCw } from 'lucide-react';
 import { MaterialCategory } from '../types';
-import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { storageService } from '../services/storageService';
 import { getJakartaDateString, getJakartaTimeInputString, combineDateTime, getTransactionPeriodMetadata } from '../utils/datetime';
 import { useApp } from '../context/AppContext';
 
@@ -96,37 +96,28 @@ export const PhotoSelector: React.FC<PhotoSelectorProps> = ({
     setUploading(true);
     let finalUrl = '';
 
-    if (isSupabaseConfigured) {
-      try {
-        const timestamp = Date.now();
-        const randomString = Math.random().toString(36).substring(2, 8);
-        const fileExt = pendingFile.name.split('.').pop() || 'jpg';
-        const fileName = `${photoType}/${timestamp}_${randomString}.${fileExt}`;
-
-        const { data, error } = await supabase.storage
-          .from('dataku-files')
-          .upload(fileName, pendingFile, {
-            cacheControl: '3600',
-            upsert: false,
-            contentType: pendingFile.type
-          });
-
-        if (error) {
-          throw error;
-        }
-
-        const { data: { publicUrl } } = supabase.storage
-          .from('dataku-files')
-          .getPublicUrl(fileName);
-
-        finalUrl = publicUrl;
-      } catch (err: any) {
-        console.error('Real storage upload failed, using fallback:', err);
-        // Fallback to local preview URL or high-quality mock URL
-        finalUrl = localPreviewUrl || MOCK_PHOTOS[photoType] || MOCK_PHOTOS.pekerjaan;
-      }
-    } else {
-      // Offline fallback: Use the local object URL or mock
+    try {
+      const timestamp = Date.now();
+      const randomString = Math.random().toString(36).substring(2, 8);
+      const fileExt = pendingFile.name.split('.').pop() || 'jpg';
+      const fileName = `${timestamp}_${randomString}.${fileExt}`;
+      const folderMap: Record<string, 'profiles' | 'projects' | 'materials' | 'transactions' | 'worker-payments' | 'daily-reports'> = {
+        semen: 'materials',
+        besi: 'materials',
+        pasir: 'materials',
+        cat: 'materials',
+        nota: 'transactions',
+        bukti: 'worker-payments',
+        pekerjaan: 'daily-reports',
+        alat: 'materials'
+      };
+      finalUrl = await storageService.uploadFile(
+        pendingFile,
+        folderMap[photoType] || 'daily-reports',
+        fileName
+      );
+    } catch (err: any) {
+      console.warn('Upload ke cPanel gagal, menggunakan pratinjau lokal:', err);
       finalUrl = localPreviewUrl || MOCK_PHOTOS[photoType] || MOCK_PHOTOS.pekerjaan;
     }
 

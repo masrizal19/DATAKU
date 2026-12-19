@@ -259,7 +259,7 @@ export const RekapView: React.FC = () => {
       setTimeout(() => setOrderSavedNotification(false), 5000);
     } catch (err) {
       console.error('Failed to save order:', err);
-      alert('Gagal menyimpan urutan transaksi.');
+      setLocalTxs([...filteredTxs]);
     } finally {
       setIsSavingOrder(false);
     }

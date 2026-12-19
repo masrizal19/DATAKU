@@ -1,11 +1,9 @@
-import { RpcTest } from "./components/RpcTest";
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
 
 import React, { useState } from 'react';
-import { isSupabaseConfigured } from './lib/supabase';
 import { AppProvider, useApp } from './context/AppContext';
 import { AuthScreen } from './pages/Auth';
 import { DesktopSidebar, HeaderBanner, MobileBottomNav } from './components/Navigation';
@@ -73,6 +71,8 @@ function resolveTabFromUrl(): string {
 const MainAppContent: React.FC = () => {
   const {
     state,
+    activeToast,
+    dismissToast,
     addProject,
     addDanaMasuk,
     addPengeluaran,
@@ -83,10 +83,6 @@ const MainAppContent: React.FC = () => {
     addWorker,
     addDailyReport
   } = useApp();
-
-  const [bypassSupabase, setBypassSupabase] = useState(() => {
-    return localStorage.getItem("dataku_bypass_supabase") === "true";
-  });
 
   const [isAuthenticated, setIsAuthenticated] = useState(() => {
     return localStorage.getItem("dataku_auth") === "true";
@@ -193,6 +189,14 @@ const MainAppContent: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex font-sans text-[#0F172A] pb-24 lg:pb-0">
+      {activeToast && (
+        <Toast
+          key={activeToast.id}
+          message={activeToast.message}
+          type={activeToast.type}
+          onClose={dismissToast}
+        />
+      )}
       {/* Desktop Sidebar / Mobile Drawer Navigation */}
       <DesktopSidebar
         currentTab={currentTab}
@@ -564,7 +568,6 @@ const MainAppContent: React.FC = () => {
 export default function App() {
   return (
     <AppProvider>
-      <RpcTest />
       <MainAppContent />
     </AppProvider>
   );

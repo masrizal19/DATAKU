@@ -6,9 +6,8 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { Card, Button, Input, Toast } from '../components/Common';
-import { Sparkles } from 'lucide-react';
-import { supabase, isSupabaseConfigured, hasSupabaseUrl, hasSupabasePublishableKey } from '../lib/supabase';
-import { getMandorUuid, isUuidFormat } from '../services/userService';
+import { Sparkles, Loader2 } from 'lucide-react';
+import { apiClient, setAuthToken, ApiError } from '../lib/apiClient';
 
 interface AuthProps {
   onAuthSuccess: () => void;
@@ -16,15 +15,16 @@ interface AuthProps {
 
 export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
   const { loginUser } = useApp();
-  const [authView, setAuthView] = useState<'splash' | 'login'>('splash');
-  
+  const [authView, setAuthView] = useState<'splash' | 'login' | 'activate'>('splash');
+
   const [username, setUsername] = useState('');
   const [pin, setPin] = useState('');
+  const [fullName, setFullName] = useState('');
+  const [activationCode, setActivationCode] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [successToast, setSuccessToast] = useState<string | null>(null);
-  const [infoToast, setInfoToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; type: 'success' | 'info' | 'warning' | 'danger' } | null>(null);
 
-  // Auto skip splash after 2.5 seconds
   useEffect(() => {
     if (authView === 'splash') {
       const timer = setTimeout(() => {
@@ -35,189 +35,122 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
   }, [authView]);
 
   const handleUsernameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const rawVal = e.target.value;
-    // Automatic uppercase conversion and trim spaces automatically
-    const cleanVal = rawVal.toUpperCase().replace(/\s+/g, '');
-    setUsername(cleanVal);
+    setUsername(e.target.value.toUpperCase().replace(/\s+/g, ''));
   };
 
   const handlePinChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const rawVal = e.target.value;
-    // Only numbers allowed, maximum 6 digits
-    const cleanVal = rawVal.replace(/[^0-9]/g, '').slice(0, 6);
-    setPin(cleanVal);
+    setPin(e.target.value.replace(/[^0-9]/g, '').slice(0, 6));
   };
 
-  const handleLogin = (e: React.FormEvent) => {
+  const completeAuth = (response: any, fallbackUsername: string) => {
+    const token =
+      response?.token ||
+      response?.access_token ||
+      response?.data?.token ||
+      response?.data?.access_token ||
+      null;
+
+    const userObj =
+      response?.user ||
+      response?.mandor ||
+      response?.data?.user ||
+      response?.data?.mandor ||
+      null;
+
+    const isSuccess = response?.success === true || Boolean(token) || Boolean(userObj);
+    if (!isSuccess) {
+      setError(response?.message || 'Username atau PIN tidak valid.');
+      return false;
+    }
+
+    if (token) {
+      setAuthToken(String(token));
+    }
+
+    const userId = String(userObj?.id || userObj?.user_id || userObj?.mandor_id || '').trim();
+    const displayName = String(userObj?.full_name || userObj?.username || fallbackUsername).trim();
+
+    localStorage.setItem('dataku_auth', 'true');
+    localStorage.setItem('dataku_user', displayName);
+    localStorage.removeItem('dataku_pin');
+    if (userId) {
+      localStorage.setItem('dataku_mandor_id', userId);
+    }
+
+    setToast({
+      message: authView === 'activate'
+        ? `Akun berhasil diaktivasi. Selamat datang, ${displayName}!`
+        : `Login berhasil. Selamat datang, ${displayName}!`,
+      type: 'success'
+    });
+
+    loginUser(displayName, userId || undefined, userObj || undefined);
+
+    setTimeout(() => {
+      onAuthSuccess();
+    }, 600);
+    return true;
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setError(null);
 
     const trimmedUsername = username.trim().toUpperCase();
     const trimmedPin = pin.trim();
 
-    // Validasi input wajib diisi
     if (!trimmedUsername) {
-      setError('Username wajib diisi');
+      setError('Username wajib diisi.');
       return;
     }
-    if (!trimmedPin) {
-      setError('PIN wajib diisi');
+    if (!trimmedPin || trimmedPin.length < 4) {
+      setError('PIN wajib diisi (minimal 4 angka).');
       return;
     }
 
-    const tryLogin = async () => {
-      // 1. Validasi konfigurasi Supabase
-      if (!isSupabaseConfigured) {
-        console.warn('DATABASE_CONFIG_ERROR: Supabase credentials incomplete.', {
-          hasSupabaseUrl,
-          hasSupabasePublishableKey
-        });
-        setError('Konfigurasi koneksi database bermasalah.');
-        return;
-      }
+    setIsSubmitting(true);
+    try {
+      const response =
+        authView === 'activate'
+          ? await apiClient.authActivate<any>({
+              username: trimmedUsername,
+              pin: trimmedPin,
+              full_name: fullName.trim() || undefined,
+              activation_code: activationCode.trim() || undefined
+            })
+          : await apiClient.authLogin<any>({
+              username: trimmedUsername,
+              pin: trimmedPin
+            });
 
-      try {
-        // 2. Eksekusi RPC login_mandor
-        const { data, error: rpcError } = await supabase.rpc('login_mandor', {
-          p_username: trimmedUsername,
-          p_pin: trimmedPin
-        });
-
-        if (rpcError) {
-          console.error('RPC login_mandor error:', {
-            code: rpcError.code,
-            message: rpcError.message
-          });
-
-          const msg = (rpcError.message || '').toLowerCase();
-
-          // DATABASE_CONFIG_ERROR: Kunci API tidak valid atau tidak memiliki akses
-          if (
-            msg.includes('invalid api key') ||
-            msg.includes('api key not found') ||
-            msg.includes('jwt') ||
-            rpcError.code === '401' ||
-            rpcError.code === 'PGRST301'
-          ) {
-            setError('Konfigurasi koneksi database bermasalah.');
-            return;
-          }
-
-          // NETWORK_ERROR: Gagal terhubung ke server/jaringan
-          if (
-            msg.includes('failed to fetch') ||
-            msg.includes('network') ||
-            msg.includes('timeout')
-          ) {
-            setError('Gagal menghubungi server database. Periksa koneksi internet Anda.');
-            return;
-          }
-
-          // RPC_ERROR: Fungsi RPC tidak ada
-          if (rpcError.code === 'PGRST202') {
-            setError('Fungsi RPC login_mandor tidak ditemukan di database.');
-            return;
-          }
-
-          // Generic error lainnya
-          setError(`Gagal memproses login: ${rpcError.message || 'Kesalahan database'}`);
-          return;
-        }
-
-        // 3. Evaluasi hasil kembalian login_mandor
-        // Mendukung boolean true/false, object { success: true, ... }, atau array data mandor
-        let isSuccess = false;
-        let mandorId = '';
-        let mandorName = trimmedUsername;
-
-        if (data === true) {
-          isSuccess = true;
-        } else if (data && typeof data === 'object') {
-          if ('success' in data) {
-            if ((data as any).success === true) {
-              isSuccess = true;
-              if ((data as any).mandor) {
-                mandorId = (data as any).mandor.id || '';
-                mandorName = (data as any).mandor.full_name || (data as any).mandor.username || mandorName;
-              }
-            } else {
-              isSuccess = false;
-            }
-          } else if (Array.isArray(data)) {
-            if (data.length > 0) {
-              isSuccess = true;
-              mandorId = data[0].id || '';
-              mandorName = data[0].full_name || data[0].username || mandorName;
-            } else {
-              isSuccess = false;
-            }
-          } else if (Object.keys(data).length > 0) {
-            isSuccess = true;
-            mandorId = (data as any).id || '';
-            mandorName = (data as any).full_name || (data as any).username || mandorName;
-          }
-        }
-
-        if (isSuccess) {
-          const validUuid = isUuidFormat(mandorId) ? mandorId : await getMandorUuid(trimmedUsername);
-          if (validUuid) {
-            mandorId = validUuid;
-          }
-
-          setSuccessToast(`Login berhasil. Selamat datang, ${mandorName}!`);
-
-          localStorage.setItem('dataku_auth', 'true');
-          localStorage.setItem('dataku_user', trimmedUsername);
-          localStorage.setItem('dataku_pin', trimmedPin);
-          if (mandorId && isUuidFormat(mandorId)) {
-            localStorage.setItem('dataku_mandor_id', mandorId);
-          }
-
-          loginUser(trimmedUsername, mandorId);
-
-          setTimeout(() => {
-            onAuthSuccess();
-          }, 800);
+      completeAuth(response, trimmedUsername);
+    } catch (err: any) {
+      if (err instanceof ApiError) {
+        if (err.status === 401 || err.status === 403) {
+          setError(authView === 'activate' ? 'Kode aktivasi atau kredensial tidak valid.' : 'Username atau PIN salah.');
         } else {
-          // INVALID_LOGIN: Username atau PIN tidak cocok
-          setError('Username atau PIN salah.');
+          setError(err.message);
         }
-      } catch (err: any) {
-        console.error('Login exception:', err);
-        const errMsg = (err?.message || String(err)).toLowerCase();
-        if (
-          errMsg.includes('invalid api key') ||
-          errMsg.includes('api key')
-        ) {
-          setError('Konfigurasi koneksi database bermasalah.');
-        } else if (
-          errMsg.includes('failed to fetch') ||
-          errMsg.includes('network')
-        ) {
-          setError('Gagal menghubungi server database. Periksa koneksi internet Anda.');
-        } else {
-          setError('Username atau PIN salah.');
-        }
+      } else {
+        setError('Gagal menghubungi server cPanel. Periksa koneksi internet Anda.');
       }
-    };
-
-    tryLogin();
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleLupaPin = () => {
-    setInfoToast('Silakan hubungi administrator proyek Anda untuk mereset PIN.');
+    setToast({
+      message: 'Silakan hubungi administrator proyek Anda untuk mereset PIN.',
+      type: 'info'
+    });
   };
 
-  const handleDaftarBaru = () => {
-    setInfoToast('Fitur pendaftaran akan tersedia pada tahap berikutnya.');
-  };
-
-  // --- SPLASH SCREEN ---
   if (authView === 'splash') {
     return (
       <div className="min-h-screen bg-[#FAF8FF] flex flex-col items-center justify-center p-6 select-none">
         <div className="text-center space-y-6 max-w-sm">
-          {/* Main Logo Icon */}
           <div className="w-28 h-28 rounded-3xl bg-white border-3.5 border-[#0F172A] shadow-neo flex items-center justify-center p-2 mx-auto">
             <img
               src="/LOGO.png"
@@ -250,21 +183,15 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
     );
   }
 
-  // --- LOGIN SCREEN ---
+  const isActivate = authView === 'activate';
+
   return (
     <div className="min-h-screen bg-[#FAF8FF] flex items-center justify-center p-4">
-      {successToast && (
+      {toast && (
         <Toast
-          message={successToast}
-          type="success"
-          onClose={() => setSuccessToast(null)}
-        />
-      )}
-      {infoToast && (
-        <Toast
-          message={infoToast}
-          type="info"
-          onClose={() => setInfoToast(null)}
+          message={toast.message}
+          type={toast.type}
+          onClose={() => setToast(null)}
         />
       )}
 
@@ -278,24 +205,52 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
               referrerPolicy="no-referrer"
             />
           </div>
-          <h2 className="text-2xl font-chunky text-[#0F172A] uppercase">Masuk DATAKU</h2>
-          <p className="text-xs text-[#64748B] font-bold uppercase">Akses Dasbor & Manajemen Lapangan Anda</p>
+          <h2 className="text-2xl font-chunky text-[#0F172A] uppercase">
+            {isActivate ? 'Aktivasi Akun DATAKU' : 'Masuk DATAKU'}
+          </h2>
+          <p className="text-xs text-[#64748B] font-bold uppercase">
+            {isActivate
+              ? 'Aktifkan Akun Mandor di Server cPanel'
+              : 'Akses Dasbor & Manajemen Lapangan Anda'}
+          </p>
         </div>
 
         {error && (
           <div className="mb-4 p-3 bg-red-100 border border-red-400 text-red-700 text-xs font-bold rounded-xl select-none">
-            ⚠️ {error}
+            {error}
           </div>
         )}
 
-        <form onSubmit={handleLogin} className="space-y-4">
+        <form onSubmit={handleSubmit} className="space-y-4">
           <Input
             label="USERNAME *"
             type="text"
             value={username}
             onChange={handleUsernameChange}
             placeholder="Masukkan username mandor"
+            disabled={isSubmitting}
           />
+
+          {isActivate && (
+            <>
+              <Input
+                label="NAMA LENGKAP"
+                type="text"
+                value={fullName}
+                onChange={e => setFullName(e.target.value)}
+                placeholder="Nama lengkap mandor"
+                disabled={isSubmitting}
+              />
+              <Input
+                label="KODE AKTIVASI (OPSIONAL)"
+                type="text"
+                value={activationCode}
+                onChange={e => setActivationCode(e.target.value.trim())}
+                placeholder="Masukkan kode aktivasi jika ada"
+                disabled={isSubmitting}
+              />
+            </>
+          )}
 
           <Input
             label="PIN *"
@@ -306,32 +261,49 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
             value={pin}
             onChange={handlePinChange}
             placeholder="Masukkan PIN"
+            disabled={isSubmitting}
           />
 
-          <div className="flex justify-end select-none">
-            <button
-              type="button"
-              onClick={handleLupaPin}
-              className="text-xs font-bold text-[#0284C7] hover:underline cursor-pointer uppercase"
-            >
-              Lupa PIN?
-            </button>
-          </div>
+          {!isActivate && (
+            <div className="flex justify-end select-none">
+              <button
+                type="button"
+                onClick={handleLupaPin}
+                disabled={isSubmitting}
+                className="text-xs font-bold text-[#0284C7] hover:underline cursor-pointer uppercase disabled:opacity-50"
+              >
+                Lupa PIN?
+              </button>
+            </div>
+          )}
 
-          <Button variant="secondary" type="submit" fullWidth>
-            Masuk ke Dasbor
+          <Button variant="secondary" type="submit" fullWidth disabled={isSubmitting}>
+            {isSubmitting ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                {isActivate ? 'Mengaktifkan...' : 'Memverifikasi...'}
+              </>
+            ) : isActivate ? (
+              'Aktifkan & Masuk'
+            ) : (
+              'Masuk ke Dasbor'
+            )}
           </Button>
         </form>
 
-        {/* Demo Option & Register */}
         <div className="mt-4 pt-4 border-t border-[#F1F5F9] space-y-3 select-none">
           <p className="text-center text-[11px] text-[#64748B] font-semibold uppercase">
-            Belum punya akun?{' '}
+            {isActivate ? 'Sudah punya akun aktif? ' : 'Akun belum diaktivasi? '}
             <button
-              onClick={handleDaftarBaru}
-              className="text-[#0284C7] font-extrabold hover:underline cursor-pointer"
+              type="button"
+              disabled={isSubmitting}
+              onClick={() => {
+                setError(null);
+                setAuthView(isActivate ? 'login' : 'activate');
+              }}
+              className="text-[#0284C7] font-extrabold hover:underline cursor-pointer disabled:opacity-50"
             >
-              Daftar Mandor Baru
+              {isActivate ? 'Masuk di Sini' : 'Aktivasi Akun'}
             </button>
           </p>
         </div>

@@ -1,4 +1,11 @@
-export interface SupabaseProfile {
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Tipe data API cPanel (MySQL/PHP) untuk aplikasi DATAKU.
+ */
+
+export interface ApiProfile {
   id: string;
   username: string;
   full_name: string;
@@ -6,11 +13,14 @@ export interface SupabaseProfile {
   email: string;
   avatar_url: string;
   role: string;
+  address?: string;
+  company_name?: string;
+  job_title?: string;
   created_at?: string;
   updated_at?: string;
 }
 
-export interface SupabaseProject {
+export interface ApiProject {
   id: string;
   name: string;
   owner_name: string;
@@ -25,7 +35,7 @@ export interface SupabaseProject {
   updated_at?: string;
 }
 
-export interface SupabaseFund {
+export interface ApiFund {
   id: string;
   project_id: string;
   amount: number;
@@ -37,7 +47,7 @@ export interface SupabaseFund {
   created_at?: string;
 }
 
-export interface SupabaseTransaction {
+export interface ApiTransaction {
   id: string;
   project_id: string;
   transaction_type: 'income' | 'expense' | string;
@@ -51,12 +61,14 @@ export interface SupabaseTransaction {
   transaction_at?: string;
   reference_id?: string;
   display_order?: number;
+  week_number?: number;
+  payment_method?: string;
   created_by?: string;
   created_at?: string;
   updated_at?: string;
 }
 
-export interface SupabaseMaterial {
+export interface ApiMaterial {
   id: string;
   project_id: string;
   name: string;
@@ -68,7 +80,7 @@ export interface SupabaseMaterial {
   updated_at?: string;
 }
 
-export interface SupabaseMaterialTransaction {
+export interface ApiMaterialTransaction {
   id: string;
   project_id: string;
   material_id: string;
@@ -86,7 +98,7 @@ export interface SupabaseMaterialTransaction {
   created_at?: string;
 }
 
-export interface SupabaseWorker {
+export interface ApiWorker {
   id: string;
   project_id: string;
   name: string;
@@ -98,7 +110,7 @@ export interface SupabaseWorker {
   updated_at?: string;
 }
 
-export interface SupabaseWorkerPayment {
+export interface ApiWorkerPayment {
   id: string;
   project_id: string;
   worker_id: string;
@@ -116,7 +128,7 @@ export interface SupabaseWorkerPayment {
   created_at?: string;
 }
 
-export interface SupabaseDailyReport {
+export interface ApiDailyReport {
   id: string;
   project_id: string;
   report_date: string;
@@ -133,7 +145,7 @@ export interface SupabaseDailyReport {
   updated_at?: string;
 }
 
-export interface SupabaseAttachment {
+export interface ApiAttachment {
   id: string;
   project_id: string;
   reference_type: 'fund' | 'material' | 'transaction' | 'worker_payment' | 'daily_report' | 'profile';
@@ -143,4 +155,14 @@ export interface SupabaseAttachment {
   file_type: string;
   created_by?: string;
   created_at?: string;
+}
+
+export interface ApiResponse<T = any> {
+  success?: boolean;
+  data?: T;
+  message?: string;
+  error?: string;
+  token?: string;
+  user?: any;
+  mandor?: any;
 }

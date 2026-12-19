@@ -1,5 +1,10 @@
-import { supabase, isSupabaseConfigured } from '../lib/supabase';
-import { SupabaseProject } from '../types/supabase';
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { apiClient, API_ENDPOINTS } from '../lib/apiClient';
+import { ApiProject } from '../types/api';
 import { Project } from '../types';
 
 export interface CreateProjectPayload {
@@ -25,9 +30,9 @@ export interface UpdateProjectPayload {
   status?: string;
 }
 
-export function mapSupabaseProjectToProject(sp: SupabaseProject, activeProjectId: string | null): Project {
+export function mapApiProjectToProject(sp: ApiProject, activeProjectId: string | null): Project {
   return {
-    id: sp.id,
+    id: String(sp.id),
     name: sp.name || '',
     owner: sp.owner_name || '',
     location: sp.location || '',
@@ -36,64 +41,28 @@ export function mapSupabaseProjectToProject(sp: SupabaseProject, activeProjectId
     budget: Number(sp.budget) || 0,
     notes: sp.description || '',
     isArchived: sp.status === 'archived',
-    isActive: sp.id === activeProjectId,
+    isActive: String(sp.id) === activeProjectId,
     createdBy: sp.created_by,
     createdAt: sp.created_at,
     updatedAt: sp.updated_at
   };
 }
 
-const isUUID = (str?: string): boolean => {
-  if (!str) return false;
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str.trim());
-};
-
 export const projectService = {
-  async getProjects(mandorId?: string): Promise<SupabaseProject[]> {
-    if (!isSupabaseConfigured) {
-      console.warn('Supabase belum terkonfigurasi. Memeriksa kredensial...');
-      return [];
-    }
-    let query = supabase.from('projects').select('*');
-    if (mandorId && isUUID(mandorId)) {
-      query = query.or(`created_by.eq.${mandorId},created_by.is.null`);
-    }
-    const { data, error } = await query.order('created_at', { ascending: false });
-
-    if (error) {
-      console.error('Gagal mengambil data proyek dari Supabase:', {
-        code: error.code,
-        message: error.message
-      });
-      throw error;
-    }
-    return data || [];
+  async getProjects(mandorId?: string): Promise<ApiProject[]> {
+    const res = await apiClient.get<any>(API_ENDPOINTS.PROJECTS, {
+      mandor_id: mandorId || undefined
+    });
+    return apiClient.extractArray<ApiProject>(res, 'projects');
   },
 
-  async getProjectById(id: string): Promise<SupabaseProject | null> {
-    if (!isSupabaseConfigured) return null;
-    const { data, error } = await supabase
-      .from('projects')
-      .select('*')
-      .eq('id', id)
-      .single();
-
-    if (error) {
-      console.error('Gagal mengambil detail proyek:', {
-        code: error.code,
-        message: error.message
-      });
-      throw error;
-    }
-    return data;
+  async getProjectById(id: string): Promise<ApiProject | null> {
+    const res = await apiClient.get<any>(API_ENDPOINTS.PROJECTS, { id });
+    return apiClient.extractItem<ApiProject>(res, 'project');
   },
 
-  async createProject(payload: CreateProjectPayload): Promise<SupabaseProject> {
-    if (!isSupabaseConfigured) {
-      throw new Error('Koneksi Supabase belum terkonfigurasi.');
-    }
-
-    const insertData: Record<string, any> = {
+  async createProject(payload: CreateProjectPayload): Promise<ApiProject> {
+    const body: Record<string, any> = {
       name: payload.name.trim(),
       owner_name: payload.owner_name.trim(),
       location: payload.location.trim(),
@@ -101,99 +70,44 @@ export const projectService = {
       target_date: payload.target_date,
       budget: Number(payload.budget) || 0,
       description: (payload.description || '').trim(),
-      status: payload.status || 'active'
+      status: payload.status || 'active',
+      created_by: payload.created_by || undefined
     };
 
-    // Validasi created_by agar hanya menyertakan format UUID valid
-    if (payload.created_by && isUUID(payload.created_by)) {
-      insertData.created_by = payload.created_by.trim();
+    const res = await apiClient.post<any>(API_ENDPOINTS.PROJECTS, body);
+    const created = apiClient.extractItem<ApiProject>(res, 'project');
+    if (created && created.id) {
+      return created;
     }
-
-    const { data, error } = await supabase
-      .from('projects')
-      .insert(insertData)
-      .select()
-      .single();
-
-    if (error) {
-      console.error('Gagal menambahkan proyek ke public.projects:', {
-        code: error.code,
-        message: error.message
-      });
-      throw error;
-    }
-    return data;
+    return {
+      id: created?.id || `PRJ-${Date.now()}`,
+      name: body.name,
+      owner_name: body.owner_name,
+      location: body.location,
+      start_date: body.start_date,
+      target_date: body.target_date,
+      budget: body.budget,
+      description: body.description,
+      status: (body.status as 'active' | 'completed' | 'archived') || 'active',
+      created_by: body.created_by
+    };
   },
 
-  async updateProject(id: string, updates: UpdateProjectPayload): Promise<SupabaseProject> {
-    if (!isSupabaseConfigured) {
-      throw new Error('Koneksi Supabase belum terkonfigurasi.');
-    }
-
-    const updateData: Record<string, any> = {
+  async updateProject(id: string, updates: UpdateProjectPayload): Promise<ApiProject> {
+    const body: Record<string, any> = {
+      id,
       ...updates,
       updated_at: new Date().toISOString()
     };
-
-    const { data, error } = await supabase
-      .from('projects')
-      .update(updateData)
-      .eq('id', id)
-      .select()
-      .single();
-
-    if (error) {
-      console.error('Gagal memperbarui proyek di public.projects:', {
-        code: error.code,
-        message: error.message
-      });
-      throw error;
-    }
-    return data;
+    const res = await apiClient.put<any>(API_ENDPOINTS.PROJECTS, body, { id });
+    return apiClient.extractItem<ApiProject>(res, 'project') || (body as ApiProject);
   },
 
-  async setProjectStatus(id: string, status: 'active' | 'archived'): Promise<SupabaseProject> {
-    if (!isSupabaseConfigured) {
-      throw new Error('Koneksi Supabase belum terkonfigurasi.');
-    }
-
-    const { data, error } = await supabase
-      .from('projects')
-      .update({
-        status,
-        updated_at: new Date().toISOString()
-      })
-      .eq('id', id)
-      .select()
-      .single();
-
-    if (error) {
-      console.error('Gagal mengubah status proyek di public.projects:', {
-        code: error.code,
-        message: error.message
-      });
-      throw error;
-    }
-    return data;
+  async setProjectStatus(id: string, status: 'active' | 'archived'): Promise<ApiProject> {
+    return this.updateProject(id, { status });
   },
 
   async deleteProject(id: string): Promise<void> {
-    if (!isSupabaseConfigured) {
-      throw new Error('Koneksi Supabase belum terkonfigurasi.');
-    }
-
-    const { error } = await supabase
-      .from('projects')
-      .delete()
-      .eq('id', id);
-
-    if (error) {
-      console.error('Gagal menghapus proyek dari public.projects:', {
-        code: error.code,
-        message: error.message
-      });
-      throw error;
-    }
+    await apiClient.delete<any>(API_ENDPOINTS.PROJECTS, { id }, { id });
   }
 };
-
