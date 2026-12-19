@@ -382,6 +382,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       
       console.log('[DATAKU] Fetching projects from projectService...');
       const data = await projectService.getProjects(mandorUuid);
+      if (projectService.isProjectsTableMissing()) {
+        setState(prev => ({
+          ...prev,
+          projects: [],
+          activeProjectId: null
+        }));
+        return;
+      }
       console.log('[DATAKU] Projects fetched:', data?.length);
       const storedActiveId = localStorage.getItem(ACTIVE_PROJECT_KEY);
 
@@ -420,7 +428,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           loadWorkers()
         ]);
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.code === 'PGRST205' || err?.code === '42P01') {
+        console.warn('[DATAKU] Tabel public.projects belum tersedia di schema cache Supabase.');
+        return;
+      }
       console.error('Error loading projects from Supabase:', err);
     }
   }, [loadTransactions, loadMaterials, loadMaterialLogs, loadDailyReports, loadWorkers]);

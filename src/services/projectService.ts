@@ -51,7 +51,28 @@ const isUUID = (str?: string): boolean => {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str.trim());
 };
 
+const isMissingProjectsTableError = (error: any): boolean => {
+  if (!error) return false;
+  const code = String(error.code || '');
+  const msg = String(error.message || '');
+  return (
+    code === 'PGRST205' ||
+    code === '42P01' ||
+    /could not find the table ['"]?public\.projects['"]?/i.test(msg)
+  );
+};
+
+let projectsTableMissing = false;
+let hasWarnedMissingProjectsTable = false;
+
+const MISSING_PROJECTS_TABLE_MSG =
+  "Tabel 'public.projects' belum tersedia di schema cache Supabase. Jalankan supabase-schema.sql lalu NOTIFY pgrst, 'reload schema'; di Supabase SQL Editor.";
+
 export const projectService = {
+  isProjectsTableMissing(): boolean {
+    return projectsTableMissing;
+  },
+
   async getProjects(mandorId?: string): Promise<SupabaseProject[]> {
     if (!isSupabaseConfigured) {
       console.warn('Supabase belum terkonfigurasi. Memeriksa kredensial...');
@@ -64,12 +85,22 @@ export const projectService = {
     const { data, error } = await query.order('created_at', { ascending: false });
 
     if (error) {
+      if (isMissingProjectsTableError(error)) {
+        projectsTableMissing = true;
+        if (!hasWarnedMissingProjectsTable) {
+          hasWarnedMissingProjectsTable = true;
+          console.warn(`[DATAKU] ${MISSING_PROJECTS_TABLE_MSG}`);
+        }
+        return [];
+      }
       console.error('Gagal mengambil data proyek dari Supabase:', {
         code: error.code,
         message: error.message
       });
       throw error;
     }
+    projectsTableMissing = false;
+    hasWarnedMissingProjectsTable = false;
     return data || [];
   },
 
@@ -82,7 +113,7 @@ export const projectService = {
       .single();
 
     if (error) {
-      if (error.code === 'PGRST116') {
+      if (error.code === 'PGRST116' || isMissingProjectsTableError(error)) {
         return null;
       }
       console.error('Gagal mengambil detail proyek:', {
@@ -125,6 +156,10 @@ export const projectService = {
       .single();
 
     if (error) {
+      if (isMissingProjectsTableError(error)) {
+        projectsTableMissing = true;
+        throw new Error(MISSING_PROJECTS_TABLE_MSG);
+      }
       if ((error.code === '42703' || error.message?.includes('wallet_id')) && 'wallet_id' in insertData) {
         const { wallet_id, ...fallbackData } = insertData;
         const { data: fbData, error: fbError } = await supabase
@@ -141,6 +176,7 @@ export const projectService = {
       });
       throw error;
     }
+    projectsTableMissing = false;
     return data;
   },
 
@@ -165,6 +201,10 @@ export const projectService = {
       .single();
 
     if (error) {
+      if (isMissingProjectsTableError(error)) {
+        projectsTableMissing = true;
+        throw new Error(MISSING_PROJECTS_TABLE_MSG);
+      }
       if ((error.code === '42703' || error.message?.includes('wallet_id')) && 'wallet_id' in updateData) {
         const { wallet_id, ...fallbackData } = updateData;
         const { data: fbData, error: fbError } = await supabase

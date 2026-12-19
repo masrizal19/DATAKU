@@ -70,6 +70,12 @@ export async function testSupabaseConnection(): Promise<boolean> {
     });
 
     if (error) {
+      if (error.code === 'PGRST205' || error.code === '42P01') {
+        console.warn(
+          '[DATAKU] Tabel public.projects belum ditemukan di schema cache Supabase. Jalankan supabase-schema.sql lalu "NOTIFY pgrst, \'reload schema\';" di Supabase SQL Editor.'
+        );
+        return false;
+      }
       console.error('[DATAKU] projects query error:', {
         code: error.code,
         message: error.message
