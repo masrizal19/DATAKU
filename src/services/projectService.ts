@@ -397,6 +397,16 @@ export const projectService = {
         const code = String(error.code || '');
         const msg = String(error.message || '');
 
+        if (
+          code === 'PGRST205' ||
+          code === '42P01' ||
+          /could not find the table ['"]?public\.dataku_project_wallets['"]?/i.test(msg)
+        ) {
+          throw new Error(
+            `PGRST205: Tabel 'public.dataku_project_wallets' belum tersedia di schema cache Supabase (${error.message}).`
+          );
+        }
+
         if (code === '42P10' || /no unique or exclusion constraint matching the ON CONFLICT/i.test(msg)) {
           if (conflictMode === 'project_id' && attemptPW.user_id) {
             conflictMode = 'project_id,user_id';

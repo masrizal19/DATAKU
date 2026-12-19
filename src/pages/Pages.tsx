@@ -130,7 +130,7 @@ const ProjectWalletBudgetModal: React.FC<ProjectWalletBudgetModalProps> = ({
   onClose,
   project
 }) => {
-  const { state, configureProjectWalletAndBudget } = useApp();
+  const { state, configureProjectWalletAndBudget, refreshProjects } = useApp();
   const [availableWallets, setAvailableWallets] = useState<SupabaseWallet[]>([]);
   const [selectedMode, setSelectedMode] = useState<string>('__CREATE_NEW__');
   const [manualWalletId, setManualWalletId] = useState<string>('');
@@ -147,6 +147,60 @@ const ProjectWalletBudgetModal: React.FC<ProjectWalletBudgetModalProps> = ({
     (dbProjectWallet?.wallet_id && isUuidFormat(dbProjectWallet.wallet_id) ? dbProjectWallet.wallet_id : null) ||
     (project?.walletId && isUuidFormat(project.walletId) ? project.walletId : null);
 
+  const loadWalletAndProjectData = React.useCallback(
+    async (preserveForm: boolean) => {
+      if (!project) return;
+      setIsLoadingWallets(true);
+      if (preserveForm) {
+        setErrorMsg('');
+      }
+      try {
+        const [walletRes, freshPw] = await Promise.all([
+          transactionService.getAllWalletsWithStatus(),
+          projectService.getProjectWallet(project.id),
+          preserveForm ? refreshProjects() : Promise.resolve()
+        ]);
+        setAvailableWallets(walletRes.wallets);
+
+        if (walletRes.isSchemaCacheMissing) {
+          setErrorMsg(
+            walletRes.errorMessage ||
+              "PGRST205: Tabel 'public.wallets' belum terbaca di schema cache Supabase."
+          );
+        }
+
+        if (!preserveForm) {
+          const fallbackBudget = Math.max(
+            0,
+            Number(dbProjectWallet?.budget_amount ?? dbProjectWallet?.budget ?? project.budget) || 0
+          );
+          const fallbackWalletId =
+            activeDbWalletId || state.wallets?.find(w => w.projectId === project.id)?.id || '';
+          const freshWalletId =
+            freshPw?.wallet_id && isUuidFormat(freshPw.wallet_id)
+              ? freshPw.wallet_id.trim()
+              : fallbackWalletId;
+          const freshBudget = Math.max(
+            0,
+            Number(freshPw?.budget_amount ?? freshPw?.budget ?? fallbackBudget) || 0
+          );
+          setBudgetAmount(freshBudget);
+
+          if (freshWalletId) {
+            setManualWalletId(freshWalletId);
+            setSelectedMode(
+              walletRes.wallets.some(w => w.id === freshWalletId) ? freshWalletId : '__MANUAL__'
+            );
+          }
+        }
+      } finally {
+        setIsLoadingWallets(false);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [project?.id, refreshProjects]
+  );
+
   useEffect(() => {
     if (!isOpen || !project) return;
     setErrorMsg('');
@@ -161,42 +215,13 @@ const ProjectWalletBudgetModal: React.FC<ProjectWalletBudgetModalProps> = ({
     setManualWalletId(initialWalletId);
     setSelectedMode(initialWalletId ? initialWalletId : '__CREATE_NEW__');
 
-    let cancelled = false;
-    setIsLoadingWallets(true);
-    Promise.all([
-      transactionService.getAllWallets(),
-      projectService.getProjectWallet(project.id)
-    ])
-      .then(([list, freshPw]) => {
-        if (cancelled) return;
-        setAvailableWallets(list);
-
-        const freshWalletId =
-          freshPw?.wallet_id && isUuidFormat(freshPw.wallet_id)
-            ? freshPw.wallet_id.trim()
-            : initialWalletId;
-        const freshBudget = Math.max(
-          0,
-          Number(freshPw?.budget_amount ?? freshPw?.budget ?? initialBudget) || 0
-        );
-        setBudgetAmount(freshBudget);
-
-        if (freshWalletId) {
-          setManualWalletId(freshWalletId);
-          setSelectedMode(list.some(w => w.id === freshWalletId) ? freshWalletId : '__MANUAL__');
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setIsLoadingWallets(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
+    loadWalletAndProjectData(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, project?.id]);
 
   if (!project) return null;
+
+  const isPgrst205Error = /PGRST205|schema cache/i.test(errorMsg);
 
   const walletOptions = [
     { value: '__CREATE_NEW__', label: '+ Buat Wallet Baru Otomatis untuk Proyek Ini' },
@@ -306,8 +331,24 @@ const ProjectWalletBudgetModal: React.FC<ProjectWalletBudgetModalProps> = ({
         />
 
         {errorMsg && (
-          <div className="p-3 bg-[#FEE2E2] border-2 border-[#EF4444] rounded-xl text-xs font-bold text-[#B91C1C]">
-            ⚠️ {errorMsg}
+          <div className="p-3 bg-[#FEE2E2] border-2 border-[#EF4444] rounded-xl text-xs font-bold text-[#B91C1C] space-y-2">
+            <p>⚠️ {errorMsg}</p>
+            {isPgrst205Error && (
+              <div className="pt-1 border-t border-[#EF4444]/30 space-y-2">
+                <p className="text-[11px] text-[#991B1B] font-semibold">
+                  Jalankan <code className="bg-white/80 px-1 rounded border border-[#EF4444]/30">NOTIFY pgrst, &apos;reload schema&apos;;</code> di Supabase SQL Editor (atau klik Reload Schema Cache di API Settings), lalu klik Coba Lagi.
+                </p>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  type="button"
+                  disabled={isLoadingWallets || isSaving}
+                  onClick={() => loadWalletAndProjectData(true)}
+                >
+                  {isLoadingWallets ? 'Memuat ulang...' : 'Coba Lagi'}
+                </Button>
+              </div>
+            )}
           </div>
         )}
 

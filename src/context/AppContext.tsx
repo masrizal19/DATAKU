@@ -42,6 +42,7 @@ interface AppContextType {
   loginUser: (emailOrPhone: string, mandorIdFromAuth?: string) => void;
   logoutUser: () => void;
   addProject: (proj: Omit<Project, 'id' | 'isArchived' | 'isActive'>) => Promise<void>;
+  refreshProjects: () => Promise<void>;
   setActiveProject: (id: string) => void;
   archiveProject: (id: string) => Promise<void>;
   updateProject: (proj: Project) => Promise<void>;
@@ -2282,6 +2283,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         loginUser,
         logoutUser,
         addProject,
+        refreshProjects: loadProjects,
         setActiveProject,
         archiveProject,
         updateProject,

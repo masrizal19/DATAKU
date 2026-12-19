@@ -307,24 +307,54 @@ export const transactionService = {
     }
   },
 
-  async getAllWallets(): Promise<SupabaseWallet[]> {
+  async getAllWalletsWithStatus(): Promise<{
+    wallets: SupabaseWallet[];
+    isSchemaCacheMissing: boolean;
+    errorMessage?: string;
+  }> {
     if (!isSupabaseConfigured) {
-      return [];
+      return { wallets: [], isSchemaCacheMissing: false };
     }
     try {
       const { data, error } = await supabase.from('wallets').select('*').order('name', { ascending: true });
       if (error) {
-        if (error.code === '42P01' || error.code === 'PGRST205') {
-          return [];
+        const code = String(error.code || '');
+        const msg = String(error.message || '');
+        if (
+          code === '42P01' ||
+          code === 'PGRST205' ||
+          /could not find the table ['"]?public\.wallets['"]?/i.test(msg)
+        ) {
+          return {
+            wallets: [],
+            isSchemaCacheMissing: true,
+            errorMessage: `PGRST205: Tabel 'public.wallets' belum tersedia di schema cache Supabase (${error.message}).`
+          };
         }
         const { data: fbData, error: fbErr } = await supabase.from('wallets').select('*');
-        if (fbErr) return [];
-        return (fbData as SupabaseWallet[]) || [];
+        if (fbErr) {
+          const fbCode = String(fbErr.code || '');
+          const fbMsg = String(fbErr.message || '');
+          if (fbCode === '42P01' || fbCode === 'PGRST205' || /could not find the table ['"]?public\.wallets['"]?/i.test(fbMsg)) {
+            return {
+              wallets: [],
+              isSchemaCacheMissing: true,
+              errorMessage: `PGRST205: Tabel 'public.wallets' belum tersedia di schema cache Supabase (${fbErr.message}).`
+            };
+          }
+          return { wallets: [], isSchemaCacheMissing: false, errorMessage: fbErr.message };
+        }
+        return { wallets: (fbData as SupabaseWallet[]) || [], isSchemaCacheMissing: false };
       }
-      return (data as SupabaseWallet[]) || [];
-    } catch {
-      return [];
+      return { wallets: (data as SupabaseWallet[]) || [], isSchemaCacheMissing: false };
+    } catch (err: any) {
+      return { wallets: [], isSchemaCacheMissing: false, errorMessage: err?.message };
     }
+  },
+
+  async getAllWallets(): Promise<SupabaseWallet[]> {
+    const res = await this.getAllWalletsWithStatus();
+    return res.wallets;
   },
 
   async getWallets(projectId?: string): Promise<SupabaseWallet[]> {
