@@ -318,22 +318,13 @@ export const apiClient = {
   },
 
   // Helper autentikasi, status database, & import dump cPanel flat
-  authLogin<T = any>(payload: {
-    identifier: string;
-    username?: string;
-    email?: string;
-    pin?: string;
-    password?: string;
-  }) {
+  authLogin<T = any>(payload: { email: string; password: string }) {
     return apiRequest<T>(API_ENDPOINTS.AUTH_LOGIN, { method: 'POST', body: payload, skipAuth: true });
   },
 
   authActivate<T = any>(payload: {
-    identifier?: string;
-    username?: string;
-    email?: string;
-    pin: string;
-    password?: string;
+    email: string;
+    password: string;
     full_name?: string;
     activation_code?: string;
   }) {

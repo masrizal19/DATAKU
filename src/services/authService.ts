@@ -2,7 +2,7 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  *
- * Layanan autentikasi DATAKU terpusat ke endpoint flat cPanel PHP:
+ * Layanan autentikasi DATAKU (email & password) ke endpoint flat cPanel PHP:
  * - POST /auth.php?action=login
  * - POST /auth.php?action=activate
  * - GET  /auth.php?action=me
@@ -58,29 +58,21 @@ function extractUser(response: any): AuthUserProfile | null {
 
 export const authService = {
   /**
-   * Login dengan payload { identifier, username, password, pin },
+   * Login dengan payload { email, password },
    * simpan bearer token ke localStorage 'dataku_auth_token', lalu panggil /auth.php?action=me.
    */
-  async login(identifierRaw: string, secretRaw: string): Promise<AuthSessionResult> {
-    const trimmedIdentifier = identifierRaw.trim();
-    const isEmail = trimmedIdentifier.includes('@');
-    const identifier = isEmail ? trimmedIdentifier.toLowerCase() : trimmedIdentifier.toUpperCase();
-    const secret = secretRaw.trim();
+  async login(emailRaw: string, passwordRaw: string): Promise<AuthSessionResult> {
+    const email = emailRaw.trim().toLowerCase();
+    const password = passwordRaw;
 
-    const response = await apiClient.authLogin<any>({
-      identifier,
-      username: identifier,
-      email: isEmail ? identifier : undefined,
-      password: secret,
-      pin: secret
-    });
+    const response = await apiClient.authLogin<any>({ email, password });
 
     const token = extractToken(response);
     let user = extractUser(response);
 
     if (!token && !user && response?.success !== true) {
       throw new ApiError(
-        response?.message || response?.error || 'Username/email atau PIN/password salah.',
+        response?.message || response?.error || 'Email atau password salah.',
         401,
         'AUTH_FAILED',
         response
@@ -89,10 +81,6 @@ export const authService = {
 
     if (token) {
       setAuthToken(token);
-    }
-
-    // Verifikasi sesi & lengkapi profil user melalui GET /auth.php?action=me
-    if (token) {
       try {
         const meRes = await apiClient.authMe<any>();
         const meUser = extractUser(meRes);
@@ -104,7 +92,6 @@ export const authService = {
           clearLocalAuthSession();
           throw meErr;
         }
-        // Jika /me gagal sementara selain 401, tetap pakai data user dari respons login
         console.warn('[authService] Gagal memuat /auth.php?action=me:', meErr?.message || meErr);
       }
     }
@@ -113,25 +100,20 @@ export const authService = {
   },
 
   /**
-   * Aktivasi akun via POST /auth.php?action=activate lalu sinkronisasi /auth.php?action=me.
+   * Aktivasi akun via POST /auth.php?action=activate dengan email & password.
    */
   async activate(params: {
-    identifier: string;
+    email: string;
     password: string;
     fullName?: string;
     activationCode?: string;
   }): Promise<AuthSessionResult> {
-    const trimmedIdentifier = params.identifier.trim();
-    const isEmail = trimmedIdentifier.includes('@');
-    const identifier = isEmail ? trimmedIdentifier.toLowerCase() : trimmedIdentifier.toUpperCase();
-    const secret = params.password.trim();
+    const email = params.email.trim().toLowerCase();
+    const password = params.password;
 
     const response = await apiClient.authActivate<any>({
-      identifier,
-      username: identifier,
-      email: isEmail ? identifier : undefined,
-      password: secret,
-      pin: secret,
+      email,
+      password,
       full_name: params.fullName?.trim() || undefined,
       activation_code: params.activationCode?.trim() || undefined
     });

@@ -14,12 +14,14 @@ interface AuthProps {
   onAuthSuccess: () => void;
 }
 
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
   const { loginUser } = useApp();
   const [authView, setAuthView] = useState<'splash' | 'login' | 'activate'>('splash');
 
-  const [identifier, setIdentifier] = useState('');
-  const [pin, setPin] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [activationCode, setActivationCode] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -35,17 +37,11 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
     }
   }, [authView]);
 
-  const handleIdentifierChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setIdentifier(e.target.value.replace(/\s+/g, ''));
-  };
-
-  const handlePinChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setPin(e.target.value);
-  };
-
-  const completeAuth = (userObj: any, fallbackIdentifier: string, isActivateMode: boolean) => {
+  const completeAuth = (userObj: any, fallbackEmail: string, isActivateMode: boolean) => {
     const userId = String(userObj?.id || userObj?.user_id || userObj?.mandor_id || '').trim();
-    const displayName = String(userObj?.full_name || userObj?.username || fallbackIdentifier).trim();
+    const displayName = String(
+      userObj?.full_name || userObj?.name || userObj?.email || fallbackEmail
+    ).trim();
 
     localStorage.setItem('dataku_auth', 'true');
     localStorage.setItem('dataku_user', displayName);
@@ -61,7 +57,10 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
       type: 'success'
     });
 
-    loginUser(displayName, userId || undefined, userObj || undefined);
+    loginUser(displayName, userId || undefined, {
+      ...(userObj || {}),
+      email: userObj?.email || fallbackEmail
+    });
 
     setTimeout(() => {
       onAuthSuccess();
@@ -73,17 +72,18 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
     if (isSubmitting) return;
     setError(null);
 
-    const rawIdentifier = identifier.trim();
-    const isEmail = rawIdentifier.includes('@');
-    const normalizedIdentifier = isEmail ? rawIdentifier.toLowerCase() : rawIdentifier.toUpperCase();
-    const trimmedPin = pin.trim();
+    const normalizedEmail = email.trim().toLowerCase();
 
-    if (!normalizedIdentifier) {
-      setError('Username (contoh: FAUJI19 / PAUJI) atau email wajib diisi.');
+    if (!normalizedEmail) {
+      setError('Email wajib diisi.');
       return;
     }
-    if (!trimmedPin || trimmedPin.length < 4) {
-      setError('PIN atau password wajib diisi (minimal 4 karakter).');
+    if (!EMAIL_REGEX.test(normalizedEmail)) {
+      setError('Format email tidak valid.');
+      return;
+    }
+    if (!password || password.length < 4) {
+      setError('Password wajib diisi (minimal 4 karakter).');
       return;
     }
 
@@ -92,14 +92,14 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
       const result =
         authView === 'activate'
           ? await authService.activate({
-              identifier: normalizedIdentifier,
-              password: trimmedPin,
+              email: normalizedEmail,
+              password,
               fullName: fullName.trim() || undefined,
               activationCode: activationCode.trim() || undefined
             })
-          : await authService.login(normalizedIdentifier, trimmedPin);
+          : await authService.login(normalizedEmail, password);
 
-      completeAuth(result.user, normalizedIdentifier, authView === 'activate');
+      completeAuth(result.user, normalizedEmail, authView === 'activate');
     } catch (err: any) {
       if (err instanceof ApiError) {
         if (err.status === 401 || err.status === 422 || err.status === 403) {
@@ -109,7 +109,7 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
               ? err.message
               : authView === 'activate'
               ? 'Kode aktivasi atau kredensial tidak valid.'
-              : 'Username/email atau PIN/password salah.'
+              : 'Email atau password salah.'
           );
         } else if (err.status >= 500) {
           setError(err.message || `Terjadi kesalahan pada server (HTTP ${err.status}).`);
@@ -126,9 +126,9 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
     }
   };
 
-  const handleLupaPin = () => {
+  const handleLupaPassword = () => {
     setToast({
-      message: 'Silakan hubungi administrator proyek Anda untuk mereset PIN/password.',
+      message: 'Silakan hubungi administrator proyek Anda untuk mereset password.',
       type: 'info'
     });
   };
@@ -197,7 +197,7 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
           <p className="text-xs text-[#64748B] font-bold uppercase">
             {isActivate
               ? 'Aktifkan Akun Mandor di Server cPanel'
-              : 'Akses Dasbor & Manajemen Lapangan Anda'}
+              : 'Masuk Menggunakan Email & Password Anda'}
           </p>
         </div>
 
@@ -209,12 +209,12 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <Input
-            label="USERNAME / EMAIL *"
-            type="text"
-            autoComplete="username"
-            value={identifier}
-            onChange={handleIdentifierChange}
-            placeholder="Contoh: FAUJI19, PAUJI, atau email@domain.com"
+            label="EMAIL *"
+            type="email"
+            autoComplete="email"
+            value={email}
+            onChange={e => setEmail(e.target.value)}
+            placeholder="nama@domain.com"
             disabled={isSubmitting}
           />
 
@@ -240,12 +240,12 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
           )}
 
           <Input
-            label="PIN / PASSWORD *"
+            label="PASSWORD *"
             type="password"
-            autoComplete="current-password"
-            value={pin}
-            onChange={handlePinChange}
-            placeholder="Masukkan PIN atau password"
+            autoComplete={isActivate ? 'new-password' : 'current-password'}
+            value={password}
+            onChange={e => setPassword(e.target.value)}
+            placeholder="Masukkan password"
             disabled={isSubmitting}
           />
 
@@ -253,11 +253,11 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
             <div className="flex justify-end select-none">
               <button
                 type="button"
-                onClick={handleLupaPin}
+                onClick={handleLupaPassword}
                 disabled={isSubmitting}
                 className="text-xs font-bold text-[#0284C7] hover:underline cursor-pointer uppercase disabled:opacity-50"
               >
-                Lupa PIN?
+                Lupa Password?
               </button>
             </div>
           )}
@@ -277,11 +277,6 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
         </form>
 
         <div className="mt-4 pt-4 border-t border-[#F1F5F9] space-y-3 select-none">
-          {!isActivate && (
-            <div className="p-2.5 bg-[#F0F9FF] border border-[#BAE6FD] rounded-xl text-[10px] font-bold text-[#0369A1] text-center leading-relaxed">
-              Akun admin aktif: <span className="font-black">FAUJI19</span> atau <span className="font-black">PAUJI</span> (atau email terdaftar). Jika akun belum aktif atau lupa PIN, gunakan tautan <span className="font-black">Aktivasi Akun</span> di bawah atau hubungi administrator.
-            </div>
-          )}
           <p className="text-center text-[11px] text-[#64748B] font-semibold uppercase">
             {isActivate ? 'Sudah punya akun aktif? ' : 'Akun belum diaktivasi? '}
             <button

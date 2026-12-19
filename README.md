@@ -13,7 +13,7 @@ VITE_API_BASE_URL=https://api-dataku.mkverse.my.id/api
 ```
 
 ### Endpoint Flat yang Digunakan
-- `POST /auth.php?action=login` — Login akun mandor (`identifier`: username seperti `PAUJI` atau email + PIN/password)
+- `POST /auth.php?action=login` — Login akun mandor (`email` dan `password`)
 - `POST /auth.php?action=activate` — Aktivasi akun
 - `GET  /auth.php?action=me` — Cek sesi & profil aktif
 - `POST /auth.php?action=logout` — Logout sesi
