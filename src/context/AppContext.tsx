@@ -51,13 +51,6 @@ interface AppContextType {
   setActiveProject: (id: string) => void;
   archiveProject: (id: string) => Promise<void>;
   updateProject: (proj: Project) => Promise<void>;
-  configureProjectWalletAndBudget: (params: {
-    projectId: string;
-    walletId?: string | null;
-    budgetAmount: number;
-    createNewWallet?: boolean;
-    newWalletName?: string;
-  }) => Promise<{ walletId: string | null; budget: number }>;
   deleteProject: (id: string) => Promise<void>;
   addDanaMasuk: (tx: { amount: number; category: string; sourceOrRecipient: string; paymentMethod: string; notes: string; photos: string[]; date: string }) => Promise<void>;
   addPengeluaran: (tx: { amount: number; category: string; sourceOrRecipient: string; paymentMethod: string; notes: string; photos: string[]; date: string }) => Promise<void>;
@@ -888,8 +881,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       let mandorUuid = state.currentUser?.id;
       if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-        mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
+        mandorUuid = (await getMandorUuid(state.currentUser?.username || state.currentUser?.name)) || MANDOR_PAUJI_UID;
       }
+      const effectiveUserId = (mandorUuid && isUuidFormat(mandorUuid)) ? mandorUuid : MANDOR_PAUJI_UID;
       const normalizedBudget = Math.max(0, Number(proj.budget) || 0);
       const updated = await projectService.updateProject(proj.id, {
         name: proj.name,
@@ -899,101 +893,48 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         target_date: proj.targetDate,
         budget: normalizedBudget,
         budget_amount: normalizedBudget,
-        wallet_id: proj.walletId ?? undefined,
-        user_id: mandorUuid || null,
+        wallet_id: proj.walletId && isUuidFormat(proj.walletId) ? proj.walletId : undefined,
+        user_id: effectiveUserId,
         description: proj.notes,
         status: proj.isArchived ? 'archived' : 'active'
       });
 
-      triggerNotification(`Proyek "${proj.name}" berhasil diperbarui.`, 'INFO');
+      const syncedWalletId = updated.wallet_id ?? proj.walletId ?? null;
+
+      setState(prev => ({
+        ...prev,
+        projects: prev.projects.map(p =>
+          p.id === proj.id
+            ? {
+                ...p,
+                name: updated.name || proj.name,
+                owner: updated.owner_name || proj.owner,
+                location: updated.location || proj.location,
+                startDate: updated.start_date || proj.startDate,
+                targetDate: updated.target_date || proj.targetDate,
+                budget: normalizedBudget,
+                notes: updated.description ?? proj.notes,
+                walletId: syncedWalletId
+              }
+            : p
+        )
+      }));
+
       if (state.activeProjectId === proj.id) {
-        await refreshProjectState(proj.id, { walletId: updated.wallet_id ?? proj.walletId ?? null });
+        await refreshProjectState(proj.id, { walletId: syncedWalletId });
       } else {
-        await loadProjects();
+        await Promise.all([
+          loadProjects(),
+          state.activeProjectId ? loadTransactions(state.activeProjectId) : Promise.resolve()
+        ]);
       }
+
+      triggerNotification(`Proyek "${updated.name || proj.name}" berhasil diperbarui di database.`, 'INFO');
     } catch (err: any) {
       console.error('Gagal memperbarui proyek:', err);
       triggerNotification(`Gagal memperbarui proyek: ${err?.message || 'Terjadi kesalahan sistem'}`, 'ALERT');
       throw err;
     }
-  };
-
-  const configureProjectWalletAndBudget = async (params: {
-    projectId: string;
-    walletId?: string | null;
-    budgetAmount: number;
-    createNewWallet?: boolean;
-    newWalletName?: string;
-  }): Promise<{ walletId: string | null; budget: number }> => {
-    if (!params.projectId || !isUuidFormat(params.projectId)) {
-      throw new Error('ID Proyek tidak valid.');
-    }
-
-    let mandorUuid = state.currentUser?.id;
-    if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-      mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
-    }
-
-    const safeBudget = Math.max(0, Number(params.budgetAmount) || 0);
-    const targetProj = state.projects.find(p => p.id === params.projectId);
-    let finalWalletId = params.walletId && isUuidFormat(params.walletId) ? params.walletId.trim() : null;
-
-    if (params.createNewWallet || !finalWalletId) {
-      const createdWallet = await projectService.createWalletForProject({
-        project_id: params.projectId,
-        name: (params.newWalletName || `Kas ${targetProj?.name || 'Proyek'}`).trim(),
-        user_id: mandorUuid || null,
-        initial_balance: 0
-      });
-      if (!createdWallet?.id || !isUuidFormat(createdWallet.id)) {
-        throw new Error('Gagal membuat wallet baru: ID wallet tidak valid dari database.');
-      }
-      finalWalletId = createdWallet.id.trim();
-    }
-
-    if (!finalWalletId || !isUuidFormat(finalWalletId)) {
-      throw new Error('Wallet ID tidak valid atau belum dipilih.');
-    }
-
-    const synced = await projectService.upsertProjectWalletConfig({
-      project_id: params.projectId,
-      wallet_id: finalWalletId,
-      budget_amount: safeBudget,
-      user_id: mandorUuid || null
-    });
-
-    const resolvedWallet = synced.projectWallet?.wallet_id || synced.project?.wallet_id || finalWalletId;
-    if (!resolvedWallet || !isUuidFormat(resolvedWallet)) {
-      throw new Error('Wallet belum terhubung di database (dataku_project_wallets).');
-    }
-
-    const freshProjectWallets = await projectService.getProjectWallets();
-    setState(prev => ({
-      ...prev,
-      projectWallets: freshProjectWallets,
-      projects: prev.projects.map(p =>
-        p.id === params.projectId
-          ? { ...p, walletId: resolvedWallet, budget: safeBudget }
-          : p
-      )
-    }));
-
-    if (state.activeProjectId === params.projectId) {
-      await refreshProjectState(params.projectId, { walletId: resolvedWallet });
-    } else {
-      await Promise.all([
-        loadProjects(),
-        loadNotifications(params.projectId),
-        state.activeProjectId ? loadTransactions(state.activeProjectId) : Promise.resolve()
-      ]);
-    }
-
-    triggerNotification(
-      `Wallet & Budget proyek "${targetProj?.name || ''}" berhasil dihubungkan & disimpan.`,
-      'INFO'
-    );
-
-    return { walletId: resolvedWallet, budget: safeBudget };
   };
 
   const deleteProject = async (id: string) => {
@@ -2359,7 +2300,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setActiveProject,
         archiveProject,
         updateProject,
-        configureProjectWalletAndBudget,
         deleteProject,
         addDanaMasuk,
         addPengeluaran,

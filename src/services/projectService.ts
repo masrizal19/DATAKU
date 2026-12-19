@@ -1,5 +1,5 @@
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
-import { SupabaseProject, SupabaseProjectWallet, SupabaseWallet } from '../types/supabase';
+import { SupabaseProject, SupabaseProjectWallet } from '../types/supabase';
 import { Project } from '../types';
 import { MANDOR_PAUJI_UID } from './userService';
 
@@ -184,13 +184,13 @@ function mapProjectWalletRowToSupabaseProject(
     id: pw.project_id,
     name: String(pwAny.project_name || pwAny.name || pwAny.title || meta?.name || `Proyek ${pw.project_id.slice(0, 8)}`),
     owner_name: String(pwAny.owner_name || meta?.owner_name || 'Pemilik Proyek'),
-    location: String(pwAny.location || meta?.location || 'Lapangan Proyek'),
+    location: String(pwAny.location_text || pwAny.location || meta?.location || 'Lapangan Proyek'),
     start_date: String(pwAny.start_date || meta?.start_date || fallbackDate),
-    target_date: String(pwAny.target_date || meta?.target_date || fallbackDate),
+    target_date: String(pwAny.target_date || pwAny.end_date || meta?.target_date || fallbackDate),
     budget: resolvedBudget,
     budget_amount: resolvedBudget,
     initial_budget: resolvedBudget,
-    description: String(pwAny.description || meta?.description || ''),
+    description: String(pwAny.description ?? pwAny.notes ?? meta?.description ?? ''),
     status,
     wallet_id: resolvedWalletId,
     created_by: String(pw.user_id || pw.created_by || meta?.created_by || MANDOR_PAUJI_UID),
@@ -251,12 +251,16 @@ const OPTIONAL_PW_COLUMNS = new Set([
   'user_id',
   'project_name',
   'name',
+  'location_text',
   'owner_name',
   'location',
   'start_date',
   'target_date',
+  'end_date',
   'description',
-  'status'
+  'notes',
+  'status',
+  'wallet_id'
 ]);
 
 export const projectService = {
@@ -340,29 +344,6 @@ export const projectService = {
     return rows[0] || null;
   },
 
-  async createWalletForProject(params: {
-    project_id: string;
-    name: string;
-    user_id?: string | null;
-    initial_balance?: number;
-  }): Promise<SupabaseWallet> {
-    // Endpoint /rest/v1/wallets tidak tersedia pada skema aktual;
-    // kembalikan wallet representasi lokal tanpa memanggil /rest/v1/wallets.
-    const effectiveUserId = await resolveFallbackUserId(params.user_id);
-    const existingPw = isUUID(params.project_id) ? await this.getProjectWallet(params.project_id, effectiveUserId) : null;
-    const walletId =
-      existingPw?.wallet_id && isUUID(existingPw.wallet_id)
-        ? existingPw.wallet_id.trim()
-        : generateUuid();
-    return {
-      id: walletId,
-      project_id: params.project_id,
-      name: params.name.trim() || 'Kas Proyek',
-      balance: Math.max(0, Number(params.initial_balance) || 0),
-      user_id: effectiveUserId
-    };
-  },
-
   async upsertProjectWalletConfig(params: {
     project_id: string;
     wallet_id?: string | null;
@@ -390,20 +371,27 @@ export const projectService = {
     };
     if (cleanWalletId) {
       pwPayload.wallet_id = cleanWalletId;
-    } else if (params.wallet_id === null) {
-      pwPayload.wallet_id = null;
     }
 
     if (params.metadata) {
-      if (params.metadata.name) {
+      if (params.metadata.name !== undefined) {
         pwPayload.project_name = params.metadata.name;
         pwPayload.name = params.metadata.name;
       }
       if (params.metadata.owner_name !== undefined) pwPayload.owner_name = params.metadata.owner_name;
-      if (params.metadata.location !== undefined) pwPayload.location = params.metadata.location;
+      if (params.metadata.location !== undefined) {
+        pwPayload.location_text = params.metadata.location;
+        pwPayload.location = params.metadata.location;
+      }
       if (params.metadata.start_date !== undefined) pwPayload.start_date = params.metadata.start_date;
-      if (params.metadata.target_date !== undefined) pwPayload.target_date = params.metadata.target_date;
-      if (params.metadata.description !== undefined) pwPayload.description = params.metadata.description;
+      if (params.metadata.target_date !== undefined) {
+        pwPayload.target_date = params.metadata.target_date;
+        pwPayload.end_date = params.metadata.target_date;
+      }
+      if (params.metadata.description !== undefined) {
+        pwPayload.description = params.metadata.description;
+        pwPayload.notes = params.metadata.description;
+      }
       if (params.metadata.status !== undefined) pwPayload.status = params.metadata.status;
     }
 
@@ -411,7 +399,7 @@ export const projectService = {
     const attemptPW: Record<string, any> = { ...pwPayload };
     let conflictMode: 'project_id' | 'project_id,user_id' | 'manual' = 'project_id';
 
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 24; i++) {
       let data: any = null;
       let error: any = null;
 
@@ -613,11 +601,13 @@ export const projectService = {
     const prevMeta = metaMap[id] || { id };
 
     const targetWalletId =
-      updates.wallet_id !== undefined
-        ? (updates.wallet_id && isUUID(updates.wallet_id) ? updates.wallet_id.trim() : null)
+      updates.wallet_id && isUUID(updates.wallet_id)
+        ? updates.wallet_id.trim()
         : existingPW?.wallet_id && isUUID(existingPW.wallet_id)
           ? existingPW.wallet_id.trim()
-          : prevMeta.wallet_id || null;
+          : prevMeta.wallet_id && isUUID(prevMeta.wallet_id)
+            ? prevMeta.wallet_id.trim()
+            : undefined;
 
     const targetBudget = Math.max(
       0,
@@ -630,6 +620,8 @@ export const projectService = {
       ) || 0
     );
 
+    const effectiveUserId = await resolveFallbackUserId(updates.user_id);
+
     const nextMeta: StoredProjectMeta = {
       ...prevMeta,
       id,
@@ -641,7 +633,8 @@ export const projectService = {
       ...(updates.description !== undefined ? { description: updates.description } : {}),
       ...(updates.status !== undefined ? { status: updates.status as 'active' | 'completed' | 'archived' } : {}),
       budget: targetBudget,
-      wallet_id: targetWalletId,
+      ...(targetWalletId ? { wallet_id: targetWalletId } : {}),
+      created_by: effectiveUserId,
       updated_at: new Date().toISOString()
     };
 
@@ -649,7 +642,7 @@ export const projectService = {
       project_id: id,
       wallet_id: targetWalletId,
       budget_amount: targetBudget,
-      user_id: updates.user_id,
+      user_id: effectiveUserId,
       metadata: nextMeta
     });
 

@@ -6,7 +6,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
-import { Card, Button, Badge, Modal, Input, TextArea, Select } from '../components/Common';
+import { Card, Button, Badge, Modal, Input, TextArea, Select, Toast } from '../components/Common';
 import { formatRupiah, formatTanggal, formatTanggalWaktu } from '../utils/format';
 import { combineDateTime, getJakartaDateString, getJakartaTimeInputString, getTransactionPeriodMetadata } from '../utils/datetime';
 import { computeProjectFinanceSummary } from '../utils/financeSummary';
@@ -150,7 +150,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   // Calculate totals for active project (sinkron RPC get_dataku_cash_summary dengan fallback arus kas murni)
   const dbProjectWallet = state.projectWallets?.find(
-    pw => pw.project_id === activeProj.id && isUuidFormat(pw.wallet_id)
+    pw => pw.project_id === activeProj.id
   );
   const activeWalletId =
     (dbProjectWallet?.wallet_id && isUuidFormat(dbProjectWallet.wallet_id) ? dbProjectWallet.wallet_id.trim() : null) ||
@@ -1093,7 +1093,7 @@ export const FinanceView: React.FC = () => {
   const [activeFilter, setActiveFilter] = useState<'SEMUA' | 'DANA_MASUK' | 'PENGELUARAN' | 'UPAH_TUKANG'>('SEMUA');
 
   const dbFinancePw = activeProj
-    ? state.projectWallets?.find(pw => pw.project_id === activeProj.id && isUuidFormat(pw.wallet_id))
+    ? state.projectWallets?.find(pw => pw.project_id === activeProj.id)
     : undefined;
   const activeWalletId =
     (dbFinancePw?.wallet_id && isUuidFormat(dbFinancePw.wallet_id) ? dbFinancePw.wallet_id.trim() : null) ||
@@ -3168,6 +3168,9 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
   const [editStartDate, setEditStartDate] = useState('');
   const [editTargetDate, setEditTargetDate] = useState('');
   const [editNotes, setEditNotes] = useState('');
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; type: 'success' | 'danger' } | null>(null);
 
   const handleOpenEdit = (p: Project) => {
     setProjectToEdit(p);
@@ -3178,27 +3181,41 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
     setEditStartDate(p.startDate);
     setEditTargetDate(p.targetDate);
     setEditNotes(p.notes || '');
+    setEditError(null);
     setShowEditModal(true);
   };
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!projectToEdit) return;
+    if (!projectToEdit || isSavingEdit) return;
 
-    await updateProject({
-      ...projectToEdit,
-      name: editName,
-      location: editLocation,
-      owner: editOwner,
-      budget: Number(editBudget),
-      startDate: editStartDate,
-      targetDate: editTargetDate,
-      notes: editNotes,
-      walletId: projectToEdit.walletId ?? null
-    });
+    setIsSavingEdit(true);
+    setEditError(null);
+    try {
+      await updateProject({
+        ...projectToEdit,
+        name: editName.trim(),
+        location: editLocation.trim(),
+        owner: editOwner.trim(),
+        budget: Math.max(0, Number(editBudget) || 0),
+        startDate: editStartDate,
+        targetDate: editTargetDate,
+        notes: editNotes
+      });
 
-    setShowEditModal(false);
-    setProjectToEdit(null);
+      setToast({
+        message: `Perubahan proyek "${editName.trim()}" berhasil disimpan ke database.`,
+        type: 'success'
+      });
+      setShowEditModal(false);
+      setProjectToEdit(null);
+    } catch (err: any) {
+      const errMsg = err?.message || 'Gagal menyimpan perubahan proyek ke database.';
+      setEditError(errMsg);
+      setToast({ message: errMsg, type: 'danger' });
+    } finally {
+      setIsSavingEdit(false);
+    }
   };
 
   const handleOpenDelete = (p: Project) => {
@@ -3217,6 +3234,13 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
 
   return (
     <div className="space-y-6">
+      {toast && (
+        <Toast
+          message={toast.message}
+          type={toast.type}
+          onClose={() => setToast(null)}
+        />
+      )}
       <div className="flex justify-between items-center select-none">
         <span className="text-[10px] font-extrabold text-[#64748B] uppercase tracking-wider">
           DAFTAR PROYEK KONSTRUKSI
@@ -3229,7 +3253,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
       <div className="space-y-4">
         {state.projects.map((p) => {
           const isActive = p.id === state.activeProjectId;
-          const dbPw = state.projectWallets?.find(pw => pw.project_id === p.id && isUuidFormat(pw.wallet_id));
+          const dbPw = state.projectWallets?.find(pw => pw.project_id === p.id);
           const dbBudget = Math.max(0, Number(dbPw?.budget_amount ?? dbPw?.budget ?? p.budget) || 0);
           
           return (
@@ -3394,9 +3418,17 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
             />
           </div>
 
+          {editError && (
+            <div className="p-3 bg-red-50 border-2 border-red-500 rounded-xl text-xs font-bold text-red-700">
+              ❌ {editError}
+            </div>
+          )}
+
           <div className="flex gap-3 pt-4">
-            <Button variant="ghost" className="flex-1" type="button" onClick={() => setShowEditModal(false)}>Batal</Button>
-            <Button variant="secondary" className="flex-1" type="submit">Simpan Perubahan</Button>
+            <Button variant="ghost" className="flex-1" type="button" disabled={isSavingEdit} onClick={() => setShowEditModal(false)}>Batal</Button>
+            <Button variant="secondary" className="flex-1" type="submit" disabled={isSavingEdit}>
+              {isSavingEdit ? 'Menyimpan...' : 'Simpan Perubahan'}
+            </Button>
           </div>
         </form>
       </Modal>
