@@ -5,9 +5,7 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
-import { storageService } from '../services/storageService';
-import { apiClient, API_BASE_URL, API_ENDPOINTS } from '../lib/apiClient';
-import { buildCpanelSavePayload, buildMysqlDumpSql, downloadTextFile } from '../utils/migrationExport';
+import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { Card, Button, Badge, Modal, Input, TextArea, Select } from '../components/Common';
 import { formatRupiah, formatTanggal, formatTanggalWaktu } from '../utils/format';
 import { combineDateTime, getJakartaTimeInputString, getTransactionPeriodMetadata } from '../utils/datetime';
@@ -142,7 +140,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <p className="text-xs text-[#64748B] font-bold max-w-sm mb-6 uppercase">
           Anda perlu membuat atau memilih proyek aktif terlebih dahulu untuk mulai mencatat keuangan dan material.
         </p>
-        <Button variant="secondary" onClick={() => onQuickAction('buat_proyek')}>
+        <Button variant="secondary" onClick={() => setTab('proyek')}>
           <Plus className="w-4.5 h-4.5" /> Buat Proyek Baru
         </Button>
       </div>
@@ -1126,10 +1124,9 @@ export const FinanceView: React.FC = () => {
     try {
       await updateTransactionsOrder(localTxs);
       setHasPendingChanges(false);
+      triggerNotification('Urutan alur keuangan berhasil disimpan permanen di database.', 'INFO');
     } catch (err) {
       console.error('Failed to save manual order:', err);
-      setLocalTxs(projectTxs);
-      setHasPendingChanges(false);
     } finally {
       setIsSavingOrder(false);
     }
@@ -2786,7 +2783,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ onAddWorkerClick, onPa
             <div className="flex-1 overflow-y-auto p-4 space-y-3">
               {masterWorkers.length === 0 ? (
                 <div className="text-center py-8 bg-slate-50 border border-dashed border-slate-300 rounded-xl p-4">
-                  <p className="text-xs font-bold text-slate-600">Belum ada data Master Tukang.</p>
+                  <p className="text-xs font-bold text-slate-600">Belum ada data Master Tukang di database Supabase.</p>
                   <p className="text-[10px] text-slate-400 mt-1">Gunakan tombol "+ Tambah Pekerja" untuk menambahkan tukang ke proyek.</p>
                   <button
                     type="button"
@@ -3203,7 +3200,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
         {state.projects.length === 0 && (
           <div className="text-center py-16 bg-white border-2 border-dashed border-[#0F172A]/20 rounded-2xl p-8 select-none">
             <Briefcase className="w-10 h-10 text-[#64748B] mx-auto opacity-40 mb-3" />
-            <h3 className="text-base font-chunky text-[#0F172A] uppercase mb-1">Belum Ada Proyek Aktif</h3>
+            <h3 className="text-base font-chunky text-[#0F172A] uppercase mb-1">Belum Ada Proyek Terdaftar</h3>
             <p className="text-[10px] text-[#94A3B8] font-bold uppercase mb-4">Mulai bangun karir Mandor dengan mendaftarkan proyek pertama Anda.</p>
             <Button variant="secondary" onClick={onCreateProjectClick}>
               + Buat Proyek Baru
@@ -3407,37 +3404,19 @@ export const NotificationsView: React.FC = () => {
 
 // --- VIEW 8: SETTINGS & BACKUP ENGINE ---
 export const SettingsView: React.FC = () => {
-  const {
-    state,
-    clearAllState,
-    logoutUser,
-    updateCurrentUser,
-    restoreAllState,
-    triggerNotification,
-    masterWorkers,
-    identityConfig,
-    syncAllToCpanel,
-    importDumpToCpanel
-  } = useApp();
+  const { state, clearAllState, logoutUser, updateCurrentUser, restoreAllState } = useApp();
   const [sheetsConfig, setSheetsConfig] = useState<GoogleSheetsConnection>(loadGoogleSheetsConnection);
   const [syncingSheets, setSyncingSheets] = useState(false);
 
-  // cPanel Sync & Migration Backup States
-  const [isSyncingCpanel, setIsSyncingCpanel] = useState(false);
-  const [syncProgress, setSyncProgress] = useState(0);
-  const [lastSyncStatus, setLastSyncStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
-  const [isCheckingDb, setIsCheckingDb] = useState(false);
-  const [dbStatusInfo, setDbStatusInfo] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
-
   // Profile Form States
-  const [profileName, setProfileName] = useState(state.currentUser?.name || '');
-  const [profilePhone, setProfilePhone] = useState(state.currentUser?.phone || '');
-  const [profileEmail, setProfileEmail] = useState(state.currentUser?.email || '');
-  const [profileAddress, setProfileAddress] = useState(state.currentUser?.address || '');
-  const [profileCompany, setProfileCompany] = useState(state.currentUser?.company || '');
-  const [profileJobTitle, setProfileJobTitle] = useState(state.currentUser?.jobTitle || '');
+  const [profileName, setProfileName] = useState(state.currentUser?.name || 'PAUJI');
+  const [profilePhone, setProfilePhone] = useState(state.currentUser?.phone || '0812-3456-7890');
+  const [profileEmail, setProfileEmail] = useState(state.currentUser?.email || 'pauji.mandor@dataku.com');
+  const [profileAddress, setProfileAddress] = useState(state.currentUser?.address || 'Jl. Raya Konstruksi No. 45, Jakarta');
+  const [profileCompany, setProfileCompany] = useState(state.currentUser?.company || 'PT Mandor Bangunan Sejahtera');
+  const [profileJobTitle, setProfileJobTitle] = useState(state.currentUser?.jobTitle || 'Mandor Utama Proyek');
 
-  // Profile Avatar States
+  // Supabase Profile Avatar States
   const [currentAvatarUrl, setCurrentAvatarUrl] = useState<string>(state.currentUser?.photo || '');
   const [selectedAvatarFile, setSelectedAvatarFile] = useState<File | null>(null);
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
@@ -3548,31 +3527,145 @@ export const SettingsView: React.FC = () => {
     }
   };
 
+  // 12. EDIT PROFIL & 4. UPLOAD & 5. URL FOTO & 7. GANTI FOTO
   const handleProfileSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const currentUserId = state.currentUser?.id || (await getMandorUuid(state.currentUser?.name)) || '';
+    const currentUser_id = (state.currentUser?.id && isUuidFormat(state.currentUser?.id))
+      ? state.currentUser.id
+      : ((await getMandorUuid(state.currentUser?.name)) || '');
     let finalPhotoUrl = currentAvatarUrl;
 
-    setAvatarUploading(true);
-    try {
-      if (selectedAvatarFile) {
-        const timestamp = Math.floor(Date.now() / 1000);
-        const randomStr = Math.random().toString(36).substring(2, 7);
-        const extension = selectedAvatarFile.name.split('.').pop() || 'jpg';
-        const fileName = `avatar_${timestamp}_${randomStr}.${extension}`;
-        try {
-          finalPhotoUrl = await storageService.uploadFile(selectedAvatarFile, 'profiles', fileName);
-        } catch {
-          finalPhotoUrl = avatarPreview || currentAvatarUrl;
-        }
-      }
+    if (isSupabaseConfigured) {
+      setAvatarUploading(true);
+      try {
+        if (selectedAvatarFile) {
+          // 3. NAMA FILE
+          const mandorIdClean = currentUser_id.replace('MDR-', 'UUID-');
+          const timestamp = Math.floor(Date.now() / 1000);
+          const randomStr = Math.random().toString(36).substring(2, 7);
+          const extension = selectedAvatarFile.name.split('.').pop() || 'jpg';
+          const filePath = `profiles/${mandorIdClean}/${timestamp}-${randomStr}.${extension}`;
 
+          // 4. UPLOAD
+          const { error: uploadError } = await supabase.storage
+            .from('dataku-profiles')
+            .upload(filePath, selectedAvatarFile, {
+              upsert: false,
+              contentType: selectedAvatarFile.type
+            });
+
+          if (uploadError) {
+            console.error('Upload error detail:', uploadError);
+            throw new Error('Foto gagal diunggah. Silakan coba lagi.');
+          }
+
+          // 5. URL FOTO
+          const { data: { publicUrl } } = supabase.storage
+            .from('dataku-profiles')
+            .getPublicUrl(filePath);
+
+          finalPhotoUrl = publicUrl;
+
+          // RPC or direct table update
+          try {
+            const { error: rpcError } = await supabase.rpc('update_mandor_avatar', {
+              p_mandor_id: currentUser_id,
+              p_avatar_url: publicUrl
+            });
+            if (rpcError) {
+              // Direct table update fallback
+              await supabase
+                .from('mandors')
+                .update({ avatar_url: publicUrl })
+                .eq('id', currentUser_id);
+            }
+          } catch (rpcErr) {
+            await supabase
+              .from('mandors')
+              .update({ avatar_url: publicUrl })
+              .eq('id', currentUser_id);
+          }
+
+          // 7. GANTI FOTO (Delete old file from Storage if exists and was uploaded to Supabase)
+          if (currentAvatarUrl && currentAvatarUrl.includes('dataku-profiles')) {
+            try {
+              const urlParts = currentAvatarUrl.split('/dataku-profiles/');
+              if (urlParts.length > 1) {
+                const oldPath = decodeURIComponent(urlParts[1]);
+                await supabase.storage.from('dataku-profiles').remove([oldPath]);
+              }
+            } catch (delError) {
+              console.error('Failed to delete old avatar:', delError);
+            }
+          }
+        }
+
+        // Save metadata fields (full_name, phone, email, company_name, job_title, address)
+        const mandorData = {
+          full_name: profileName,
+          phone: profilePhone,
+          email: profileEmail,
+          company_name: profileCompany,
+          job_title: profileJobTitle,
+          address: profileAddress,
+          office_address: profileAddress,
+          avatar_url: finalPhotoUrl
+        };
+
+        let { error: dbError } = await supabase
+          .from('mandors')
+          .update(mandorData)
+          .eq('id', currentUser_id);
+
+        if (dbError) {
+          // Fallback profiles update if mandors doesn't exist yet
+          await supabase
+            .from('profiles')
+            .update({
+              full_name: profileName,
+              phone: profilePhone,
+              email: profileEmail,
+              avatar_url: finalPhotoUrl
+            })
+            .eq('id', currentUser_id);
+        }
+
+        setCurrentAvatarUrl(finalPhotoUrl);
+        setAvatarPreview(null);
+        setSelectedAvatarFile(null);
+
+        // Update local app context
+        updateCurrentUser({
+          id: currentUser_id,
+          name: profileName,
+          phone: profilePhone,
+          email: profileEmail,
+          address: profileAddress,
+          company: profileCompany,
+          jobTitle: profileJobTitle,
+          photo: finalPhotoUrl
+        });
+
+        // 16. SUCCESS TOAST
+        alert('✓ Foto profil berhasil diperbarui.');
+      } catch (err: any) {
+        console.error('Profile save failure:', err);
+        // 17. ERROR HANDLING
+        alert(err.message === 'Foto gagal diunggah. Silakan coba lagi.' ? err.message : 'Terjadi masalah saat mengunggah foto.');
+      } finally {
+        setAvatarUploading(false);
+      }
+    } else {
+      // Local localStorage mode
+      if (selectedAvatarFile && avatarPreview) {
+        finalPhotoUrl = avatarPreview;
+      }
       setCurrentAvatarUrl(finalPhotoUrl);
       setAvatarPreview(null);
       setSelectedAvatarFile(null);
 
-      await updateCurrentUser({
-        id: currentUserId,
+      updateCurrentUser({
+        id: currentUser_id,
         name: profileName,
         phone: profilePhone,
         email: profileEmail,
@@ -3581,29 +3674,81 @@ export const SettingsView: React.FC = () => {
         jobTitle: profileJobTitle,
         photo: finalPhotoUrl
       });
-
-      triggerNotification('Profil mandor berhasil diperbarui.', 'INFO');
-    } catch (err: any) {
-      triggerNotification(`Gagal memperbarui profil: ${err?.message || 'Kesalahan server'}`, 'ALERT');
-    } finally {
-      setAvatarUploading(false);
+      alert('✓ Foto profil berhasil diperbarui.');
     }
   };
 
+  // 6. HAPUS FOTO
   const handleHapusFoto = async () => {
-    if (!window.confirm('Hapus foto profil?\n\nFoto profil akan dihapus dari akun Anda.')) {
+    // Dialog check
+    if (!window.confirm("Hapus foto profil?\n\nFoto profil akan dihapus dari akun Anda.")) {
       return;
     }
 
-    const currentUserId = state.currentUser?.id || (await getMandorUuid(state.currentUser?.name)) || '';
-    setAvatarDeleting(true);
-    try {
+    const currentUser_id = (state.currentUser?.id && isUuidFormat(state.currentUser?.id))
+      ? state.currentUser.id
+      : ((await getMandorUuid(state.currentUser?.name)) || '');
+
+    if (isSupabaseConfigured) {
+      setAvatarDeleting(true);
+      try {
+        // 1. Cari file avatar lama & hapus dari bucket dataku-profiles
+        if (currentAvatarUrl && currentAvatarUrl.includes('dataku-profiles')) {
+          try {
+            const urlParts = currentAvatarUrl.split('/dataku-profiles/');
+            if (urlParts.length > 1) {
+              const oldPath = decodeURIComponent(urlParts[1]);
+              await supabase.storage.from('dataku-profiles').remove([oldPath]);
+            }
+          } catch (delError) {
+            console.error('Failed to delete avatar file from storage:', delError);
+          }
+        }
+
+        // 2. Update avatar_url = null
+        let { error: dbError } = await supabase
+          .from('mandors')
+          .update({ avatar_url: null })
+          .eq('id', currentUser_id);
+
+        if (dbError) {
+          await supabase
+            .from('profiles')
+            .update({ avatar_url: null })
+            .eq('id', currentUser_id);
+        }
+
+        setCurrentAvatarUrl('');
+        setAvatarPreview(null);
+        setSelectedAvatarFile(null);
+
+        // 4. Refresh profile locally
+        updateCurrentUser({
+          id: currentUser_id,
+          name: profileName,
+          phone: profilePhone,
+          email: profileEmail,
+          address: profileAddress,
+          company: profileCompany,
+          jobTitle: profileJobTitle,
+          photo: ''
+        });
+
+        alert('✓ Foto profil berhasil dihapus.');
+      } catch (err) {
+        console.error('Error during photo delete:', err);
+        alert('Terjadi masalah saat menghapus foto.');
+      } finally {
+        setAvatarDeleting(false);
+      }
+    } else {
+      // Local mode
       setCurrentAvatarUrl('');
       setAvatarPreview(null);
       setSelectedAvatarFile(null);
 
-      await updateCurrentUser({
-        id: currentUserId,
+      updateCurrentUser({
+        id: currentUser_id,
         name: profileName,
         phone: profilePhone,
         email: profileEmail,
@@ -3612,324 +3757,66 @@ export const SettingsView: React.FC = () => {
         jobTitle: profileJobTitle,
         photo: ''
       });
-
-      triggerNotification('Foto profil berhasil dihapus.', 'INFO');
-    } catch (err: any) {
-      triggerNotification(`Gagal menghapus foto profil: ${err?.message || 'Kesalahan server'}`, 'ALERT');
-    } finally {
-      setAvatarDeleting(false);
+      alert('✓ Foto profil berhasil dihapus.');
     }
   };
 
-  const handleSecuritySave = async (e: React.FormEvent) => {
+  const handleSecuritySave = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pinCurrent || !pinNew || !pinConfirm) {
-      triggerNotification('Semua kolom PIN wajib diisi.', 'WARNING');
+    // Validate PIN changing logic
+    const savedPin = localStorage.getItem('dataku_pin') || '1999';
+    if (pinCurrent !== savedPin) {
+      alert('PIN Lama salah! Mohon masukkan PIN lama dengan benar.');
       return;
     }
     if (pinNew !== pinConfirm) {
-      triggerNotification('Konfirmasi PIN Baru tidak cocok.', 'WARNING');
+      alert('Konfirmasi PIN Baru tidak cocok!');
       return;
     }
     if (pinNew.length < 4) {
-      triggerNotification('PIN harus terdiri dari minimal 4 angka numerik.', 'WARNING');
+      alert('PIN harus terdiri dari minimal 4 angka numerik!');
       return;
     }
 
-    try {
-      await apiClient.post(API_ENDPOINTS.SETTING, {
-        action: 'change_pin',
-        mandor_id: state.currentUser?.id || undefined,
-        current_pin: pinCurrent,
-        new_pin: pinNew
-      });
-      triggerNotification('Permintaan ubah PIN berhasil dikirim ke server cPanel.', 'INFO');
-      setPinCurrent('');
-      setPinNew('');
-      setPinConfirm('');
-    } catch (err: any) {
-      triggerNotification(`Gagal mengubah PIN di server cPanel: ${err?.message || 'Error'}`, 'ALERT');
-    }
+    // Save
+    localStorage.setItem('dataku_pin', pinNew);
+    alert('Sukses mengubah PIN login! Silakan gunakan PIN baru pada saat login berikutnya.');
+    setPinCurrent('');
+    setPinNew('');
+    setPinConfirm('');
   };
 
-  // Export JSON backup payload compatible with POST /save.php & POST /setting.php
+  // Backup DATAKU state as raw JSON file download
   const handleBackupData = () => {
-    const payload = buildCpanelSavePayload(state, masterWorkers, identityConfig, printSettings);
-    const filename = `DATAKU_CPANEL_BACKUP_${new Date().toISOString().substring(0, 10)}.json`;
-    downloadTextFile(filename, JSON.stringify(payload, null, 2), 'application/json;charset=utf-8');
-    triggerNotification('Backup JSON siap diunduh.', 'INFO');
+    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(state, null, 2));
+    const downloadAnchor = document.createElement('a');
+    downloadAnchor.setAttribute("href", dataStr);
+    downloadAnchor.setAttribute("download", `DATAKU_BACKUP_DATABASE_${new Date().toISOString().substring(0, 10)}.json`);
+    document.body.appendChild(downloadAnchor);
+    downloadAnchor.click();
+    document.body.removeChild(downloadAnchor);
   };
 
-  // Export MySQL INSERT SQL ready for phpMyAdmin (mkversem_dataku-base)
-  const handleExportMysqlSql = () => {
-    const payload = buildCpanelSavePayload(state, masterWorkers, identityConfig, printSettings);
-    const sql = buildMysqlDumpSql(payload);
-    const filename = `DATAKU_MYSQL_DUMP_${new Date().toISOString().substring(0, 10)}.sql`;
-    downloadTextFile(filename, sql, 'application/sql;charset=utf-8');
-    triggerNotification('Query INSERT MySQL (.sql) siap diimpor ke phpMyAdmin.', 'INFO');
-  };
-
-  // Sync current state payload to cPanel POST /save.php & /setting.php
-  const handleSyncToCpanel = async () => {
-    if (isSyncingCpanel) return;
-    setIsSyncingCpanel(true);
-    setLastSyncStatus(null);
-    setSyncProgress(25);
-
-    const progressTimer = setInterval(() => {
-      setSyncProgress(prev => (prev < 85 ? prev + 15 : prev));
-    }, 250);
-
-    try {
-      const result = await syncAllToCpanel();
-      setSyncProgress(100);
-      setLastSyncStatus({
-        type: result.success ? 'success' : 'error',
-        message: result.message
-      });
-    } finally {
-      clearInterval(progressTimer);
-      setTimeout(() => {
-        setIsSyncingCpanel(false);
-        setSyncProgress(0);
-      }, 600);
-    }
-  };
-
-  // Send normalized dump payload directly to POST /import_dump.php
-  const handleImportDumpToCpanel = async () => {
-    if (isSyncingCpanel) return;
-    setIsSyncingCpanel(true);
-    setLastSyncStatus(null);
-    setSyncProgress(30);
-
-    const progressTimer = setInterval(() => {
-      setSyncProgress(prev => (prev < 85 ? prev + 15 : prev));
-    }, 250);
-
-    try {
-      const result = await importDumpToCpanel();
-      setSyncProgress(100);
-      setLastSyncStatus({
-        type: result.success ? 'success' : 'error',
-        message: result.message
-      });
-    } finally {
-      clearInterval(progressTimer);
-      setTimeout(() => {
-        setIsSyncingCpanel(false);
-        setSyncProgress(0);
-      }, 600);
-    }
-  };
-
-  // Check database connection status via GET /database.php?action=status
-  const handleCheckDatabaseStatus = async () => {
-    if (isCheckingDb) return;
-    setIsCheckingDb(true);
-    setDbStatusInfo(null);
-    try {
-      const res = await apiClient.databaseStatus<any>();
-      const dbName = res?.database || res?.data?.database || 'mkversem_dataku-base';
-      const msg = res?.message || `Koneksi database aktif (${dbName}).`;
-      setDbStatusInfo({ type: 'success', message: msg });
-      triggerNotification(msg, 'INFO');
-    } catch (err: any) {
-      const msg = `Status database gagal diakses: ${err?.message || 'Periksa endpoint /database.php?action=status.'}`;
-      setDbStatusInfo({ type: 'error', message: msg });
-      triggerNotification(msg, 'ALERT');
-    } finally {
-      setIsCheckingDb(false);
-    }
-  };
-
-  // Restore DATAKU state from uploaded JSON file (supports raw AppState, legacy dump, and normalized mkversem_dataku-base payload)
+  // Restore DATAKU state from uploaded JSON file
   const handleRestoreData = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
-    const parseMeta = (raw: any): Record<string, any> => {
-      if (!raw) return {};
-      if (typeof raw === 'object') return raw;
-      try {
-        return JSON.parse(String(raw));
-      } catch {
-        return {};
-      }
-    };
-
     const file = files[0];
     const reader = new FileReader();
-    reader.onload = event => {
+    reader.onload = (event) => {
       try {
         const parsed = JSON.parse(event.target?.result as string);
+        // Verify minimum valid keys for safety
         if (parsed && typeof parsed === 'object' && 'projects' in parsed && 'transactions' in parsed) {
-          const isDbDumpFormat =
-            (Array.isArray(parsed.projects) && parsed.projects.some((p: any) => 'owner_name' in p)) ||
-            (Array.isArray(parsed.transactions) &&
-              parsed.transactions.some((t: any) => 'tx_type' in t || 'transaction_type' in t || 'meta_json' in t)) ||
-            'dataku_project_weeks' in parsed ||
-            'daily_reports' in parsed ||
-            'documents' in parsed;
-
-          if (isDbDumpFormat) {
-            const restoredProjects = (parsed.projects || []).map((p: any, idx: number) => ({
-              id: p.id,
-              name: p.name || '',
-              owner: p.owner_name || p.owner || '',
-              location: p.location || '',
-              startDate: p.start_date || p.startDate || '',
-              targetDate: p.target_date || p.targetDate || '',
-              budget: Number(p.budget) || 0,
-              notes: p.description || p.notes || '',
-              isArchived: p.status === 'archived' || Boolean(p.isArchived),
-              isActive: idx === 0
-            }));
-
-            const restoredTransactions: Transaction[] = [];
-            const restoredMaterialLogs: MaterialLog[] = [];
-
-            (parsed.transactions || []).forEach((t: any, idx: number) => {
-              const meta = parseMeta(t.meta_json);
-              const rawType = String(t.tx_type || t.transaction_type || t.type || '').toUpperCase();
-              const recordKind = String(meta.record_kind || '').toLowerCase();
-
-              if (recordKind === 'material' || rawType.startsWith('MATERIAL_')) {
-                const mvType = String(meta.movement_type || rawType).toLowerCase();
-                const matId = String(meta.material_id || t.material_id || '');
-                const matchedMat = Array.isArray(parsed.materials)
-                  ? parsed.materials.find((m: any) => String(m.id) === matId)
-                  : null;
-                restoredMaterialLogs.push({
-                  id: String(t.id),
-                  projectId: String(t.project_id || t.projectId || ''),
-                  materialId: matId,
-                  materialName: String(meta.material_name || matchedMat?.name || t.category || 'Material'),
-                  type: mvType.includes('in') ? 'MASUK' : mvType.includes('out') ? 'KELUAR' : 'TERPAKAI',
-                  amount: Number(meta.quantity ?? t.quantity ?? 0),
-                  unit: String(meta.unit || matchedMat?.unit || 'pcs'),
-                  pricePerUnit: Number(meta.unit_price ?? t.unit_price ?? 0),
-                  supplier: String(meta.supplier || t.recipient || ''),
-                  purposeOrWork: String(meta.purpose || t.description || ''),
-                  date: meta.transaction_at || t.transaction_at || t.tx_date || t.transaction_date || new Date().toISOString(),
-                  notes: String(t.description || ''),
-                  photos: []
-                });
-                return;
-              }
-
-              // Skip duplicate worker_payment meta rows when restoring ledger transactions
-              if (recordKind === 'worker_payment' || rawType === 'WORKER_PAYMENT') {
-                return;
-              }
-
-              const legacyType = String(meta.legacy_type || '').toUpperCase();
-              const txType: 'DANA_MASUK' | 'PENGELUARAN' | 'UPAH_TUKANG' =
-                rawType === 'INCOME' || rawType === 'DANA_MASUK' || legacyType === 'DANA_MASUK'
-                  ? 'DANA_MASUK'
-                  : rawType === 'UPAH_TUKANG' ||
-                    legacyType === 'UPAH_TUKANG' ||
-                    String(t.category || '').toLowerCase().includes('upah')
-                  ? 'UPAH_TUKANG'
-                  : 'PENGELUARAN';
-
-              restoredTransactions.push({
-                id: String(t.id),
-                projectId: String(t.project_id || t.projectId || ''),
-                type: txType,
-                date:
-                  meta.transaction_at ||
-                  t.transaction_at ||
-                  t.tx_date ||
-                  t.transaction_date ||
-                  t.date ||
-                  new Date().toISOString(),
-                amount: Number(t.amount) || 0,
-                category: t.category || 'Lainnya',
-                sourceOrRecipient: t.recipient || meta.source_or_recipient || t.sourceOrRecipient || 'Lainnya',
-                paymentMethod: t.payment_method || meta.payment_method || t.paymentMethod || 'Kas Tunai',
-                notes: t.description || t.notes || '',
-                photos: [],
-                displayOrder: Number(t.display_order ?? t.displayOrder ?? idx + 1)
-              });
-            });
-
-            const rawWeeks = Array.isArray(parsed.project_weeks)
-              ? parsed.project_weeks
-              : Array.isArray(parsed.dataku_project_weeks)
-              ? parsed.dataku_project_weeks
-              : state.projectWeeks;
-
-            const normalizedWeeks = (rawWeeks || []).map((w: any, idx: number) => {
-              const num = Number(w.week_number ?? idx + 1);
-              return {
-                ...w,
-                week_number: Number.isFinite(num) && num >= 1 ? Math.min(4, Math.floor(num)) : 1
-              };
-            });
-
-            const restoredMaterials: Material[] = Array.isArray(parsed.materials)
-              ? parsed.materials.map((m: any) => ({
-                  id: String(m.id),
-                  projectId: String(m.project_id || m.projectId || ''),
-                  name: m.name || '',
-                  category: (m.category || 'Lainnya') as MaterialCategory,
-                  unit: m.unit || 'pcs',
-                  stock: Number(m.stock) || 0,
-                  minStock: Number(m.minimum_stock ?? m.minStock ?? 0)
-                }))
-              : state.materials;
-
-            const rawReports = Array.isArray(parsed.daily_reports)
-              ? parsed.daily_reports
-              : Array.isArray(parsed.documents)
-              ? parsed.documents.filter((d: any) => {
-                  const meta = parseMeta(d.meta_json);
-                  return d.doc_type === 'daily_report' || meta.record_kind === 'daily_report';
-                })
-              : null;
-
-            const restoredReports: DailyReport[] = rawReports
-              ? rawReports.map((r: any) => {
-                  const meta = parseMeta(r.meta_json);
-                  return {
-                    id: String(r.id),
-                    projectId: String(r.project_id || r.projectId || ''),
-                    date: meta.report_at || r.report_at || r.doc_date || r.report_date || r.date || new Date().toISOString(),
-                    weather: meta.weather || r.weather || 'Cerah',
-                    workerCount: Number(meta.worker_count ?? r.worker_count ?? 0),
-                    todayWork: meta.work_description || r.work_description || r.todayWork || '',
-                    materialsUsed: meta.materials_used || r.materials_used || r.materialsUsed || '',
-                    materialsIn: '',
-                    materialsOut: '',
-                    challenges: meta.obstacles || r.obstacles || r.challenges || '',
-                    notes: meta.notes || r.notes || '',
-                    photos: []
-                  };
-                })
-              : state.dailyReports;
-
-            restoreAllState({
-              ...state,
-              projects: restoredProjects,
-              activeProjectId: restoredProjects[0]?.id || state.activeProjectId,
-              transactions: restoredTransactions,
-              materials: restoredMaterials,
-              materialLogs: restoredMaterialLogs.length > 0 ? restoredMaterialLogs : state.materialLogs,
-              dailyReports: restoredReports,
-              projectWeeks: normalizedWeeks
-            });
-          } else {
-            restoreAllState(parsed);
-          }
-          triggerNotification('Data backup JSON berhasil dipulihkan. Silakan klik "Sync ke cPanel (/save.php)".', 'INFO');
+          restoreAllState(parsed);
+          alert('SUKSES RESTORE DATA: Seluruh data proyek, transaksi, tukang, dan material berhasil dipulihkan dari file backup!');
+          window.location.reload();
         } else {
-          triggerNotification('Format file backup JSON tidak valid.', 'ALERT');
+          alert('RESTORE GAGAL: Format file backup DATAKU tidak valid!');
         }
-      } catch {
-        triggerNotification('Gagal membaca file JSON backup.', 'ALERT');
-      } finally {
-        e.target.value = '';
+      } catch (err) {
+        alert('RESTORE GAGAL: Error membaca file JSON backup!');
       }
     };
     reader.readAsText(file);
@@ -4380,117 +4267,34 @@ export const SettingsView: React.FC = () => {
       </Card>
 
 
-      {/* 4. BACKUP, DUMP SQL & SINKRONISASI CPANEL */}
+      {/* 4. BACKUP & RESTORE DATABASE JSON */}
       <Card className="p-5 select-none bg-[#F8FAFC]">
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-          <span className="text-[10px] font-extrabold text-[#64748B] uppercase tracking-wider block">
-            BACKUP, MIGRASI SQL & SINKRONISASI CPANEL
-          </span>
-          <span className="text-[10px] font-bold text-[#0369A1] bg-[#E0F2FE] border border-[#0284C7] px-2 py-0.5 rounded-lg">
-            API: {API_BASE_URL}
-          </span>
-        </div>
+        <span className="text-[10px] font-extrabold text-[#64748B] uppercase tracking-wider block mb-3">
+          💾 BACKUP & RESTORE DATA LAPANGAN
+        </span>
 
         <p className="text-xs text-[#475569] font-medium leading-relaxed mb-4">
-          Ekspor seluruh data proyek, transaksi (beserta <code>display_order</code> &amp; <code>week_number</code>), tukang, material, dan pengaturan dalam format JSON atau query INSERT MySQL untuk phpMyAdmin (<code>mkversem_dataku-base</code>), lalu sinkronkan langsung ke backend cPanel.
+          Ekspor seluruh data transaksi, tukang, material, dan konfigurasi proyek Anda ke dalam file JSON lokal. File ini dapat Anda simpan secara pribadi dan di-restore kapan saja untuk memulihkan keadaan sistem DATAKU.
         </p>
 
-        {/* Ringkasan Angka Real State Saat Ini */}
-        {(() => {
-          const totalIn = state.transactions
-            .filter(t => t.type === 'DANA_MASUK')
-            .reduce((s, t) => s + (Number(t.amount) || 0), 0);
-          const totalOut = state.transactions
-            .filter(t => t.type !== 'DANA_MASUK')
-            .reduce((s, t) => s + (Number(t.amount) || 0), 0);
-          return (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mb-4">
-              <div className="p-3 bg-white border-2 border-[#0F172A] rounded-xl">
-                <span className="text-[9px] font-extrabold text-[#64748B] uppercase block">Proyek / Transaksi</span>
-                <span className="text-sm font-chunky text-[#0F172A]">
-                  {state.projects.length} / {state.transactions.length}
-                </span>
-              </div>
-              <div className="p-3 bg-[#ECFDF5] border-2 border-[#059669] rounded-xl">
-                <span className="text-[9px] font-extrabold text-[#065F46] uppercase block">Dana Masuk</span>
-                <span className="text-xs sm:text-sm font-chunky text-[#065F46]">{formatRupiah(totalIn)}</span>
-              </div>
-              <div className="p-3 bg-[#FEF2F2] border-2 border-[#EF4444] rounded-xl">
-                <span className="text-[9px] font-extrabold text-[#B91C1C] uppercase block">Pengeluaran</span>
-                <span className="text-xs sm:text-sm font-chunky text-[#B91C1C]">{formatRupiah(totalOut)}</span>
-              </div>
-              <div className="p-3 bg-[#E0F2FE] border-2 border-[#0284C7] rounded-xl">
-                <span className="text-[9px] font-extrabold text-[#0369A1] uppercase block">Sisa Saldo</span>
-                <span className="text-xs sm:text-sm font-chunky text-[#0369A1]">{formatRupiah(totalIn - totalOut)}</span>
-              </div>
-            </div>
-          );
-        })()}
-
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 bg-white border-2 border-[#0F172A] rounded-xl p-4">
-          {/* Backup JSON & SQL */}
+          {/* Backup Action */}
           <div className="space-y-2 border-b sm:border-b-0 sm:border-r border-[#0F172A]/10 pb-4 sm:pb-0 sm:pr-4">
-            <h5 className="text-xs font-extrabold text-[#0F172A] uppercase leading-none">Export Backup Mandiri</h5>
-            <p className="text-[9px] text-[#64748B] font-bold uppercase mt-1">
-              Payload kompatibel POST /save.php &amp; phpMyAdmin MySQL.
-            </p>
+            <h5 className="text-xs font-extrabold text-[#0F172A] uppercase leading-none">Unduh Backup Mandiri</h5>
+            <p className="text-[9px] text-[#64748B] font-bold uppercase mt-1">Mengunduh database lokal dalam format JSON.</p>
             <button
-              type="button"
               onClick={handleBackupData}
-              disabled={isSyncingCpanel}
-              className="w-full py-2.5 bg-[#FAF8FF] hover:bg-[#E0F2FE] border-2 border-[#0F172A] rounded-xl font-bold text-xs text-[#0369A1] transition-all cursor-pointer shadow-neo-sm flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full py-2.5 bg-[#FAF8FF] hover:bg-[#F3E8FF] border-2 border-[#0F172A] rounded-xl font-bold text-xs text-blue-700 transition-all cursor-pointer shadow-neo-sm flex items-center justify-center gap-1.5"
             >
-              Export JSON Backup
-            </button>
-            <button
-              type="button"
-              onClick={handleExportMysqlSql}
-              disabled={isSyncingCpanel}
-              className="w-full py-2.5 bg-[#FEF3C7] hover:bg-[#FDE68A] border-2 border-[#0F172A] rounded-xl font-bold text-xs text-[#92400E] transition-all cursor-pointer shadow-neo-sm flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              Export Query SQL MySQL (.sql)
+              📥 Download Backup (.JSON)
             </button>
           </div>
 
-          {/* Sync cPanel & Restore */}
+          {/* Restore Action */}
           <div className="space-y-2 pl-0 sm:pl-2">
-            <h5 className="text-xs font-extrabold text-[#0F172A] uppercase leading-none">Sinkronisasi &amp; Restore</h5>
-            <p className="text-[9px] text-[#64748B] font-bold uppercase mt-1">
-              Kirim payload lengkap ke cPanel atau pulihkan dari file JSON.
-            </p>
-
-            <button
-              type="button"
-              onClick={handleSyncToCpanel}
-              disabled={isSyncingCpanel || isCheckingDb}
-              className="w-full py-2.5 bg-[#0284C7] hover:bg-[#0369A1] border-2 border-[#0F172A] rounded-xl font-extrabold text-xs text-white transition-all cursor-pointer shadow-neo-sm flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
-            >
-              {isSyncingCpanel ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  Menyinkronkan ke cPanel...
-                </>
-              ) : (
-                'Sync ke cPanel (/save.php)'
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={handleImportDumpToCpanel}
-              disabled={isSyncingCpanel || isCheckingDb}
-              className="w-full py-2 bg-[#4F46E5] hover:bg-[#4338CA] border-2 border-[#0F172A] rounded-xl font-extrabold text-[11px] text-white transition-all cursor-pointer shadow-neo-sm flex items-center justify-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed"
-            >
-              {isSyncingCpanel ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  Mengimpor Dump...
-                </>
-              ) : (
-                'Import Dump (/import_dump.php)'
-              )}
-            </button>
-
+            <h5 className="text-xs font-extrabold text-[#0F172A] uppercase leading-none">Pulihkan / Restore Data</h5>
+            <p className="text-[9px] text-[#64748B] font-bold uppercase mt-1">Pilih file backup (.json) untuk memulihkan data.</p>
+            
             <input
               type="file"
               accept=".json"
@@ -4498,72 +4302,15 @@ export const SettingsView: React.FC = () => {
               onChange={handleRestoreData}
               className="hidden"
             />
-
+            
             <button
-              type="button"
               onClick={() => fileInputRef.current?.click()}
-              disabled={isSyncingCpanel || isCheckingDb}
-              className="w-full py-2.5 bg-[#ECFDF5] hover:bg-[#D1FAE5] border-2 border-[#0F172A] rounded-xl font-bold text-xs text-emerald-800 transition-all cursor-pointer shadow-neo-sm flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full py-2.5 bg-[#ECFDF5] hover:bg-[#D1FAE5] border-2 border-[#0F172A] rounded-xl font-bold text-xs text-emerald-800 transition-all cursor-pointer shadow-neo-sm flex items-center justify-center gap-1.5"
             >
-              Import / Pulihkan State (.JSON)
-            </button>
-
-            <button
-              type="button"
-              onClick={handleCheckDatabaseStatus}
-              disabled={isSyncingCpanel || isCheckingDb}
-              className="w-full py-2 bg-[#FAF8FF] hover:bg-slate-100 border-2 border-[#0F172A] rounded-xl font-bold text-[11px] text-[#0F172A] transition-all cursor-pointer shadow-neo-sm flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {isCheckingDb ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  Mengecek Database...
-                </>
-              ) : (
-                'Cek Status Database'
-              )}
+              📤 Unggah & Pulihkan State (.JSON)
             </button>
           </div>
         </div>
-
-        {dbStatusInfo && !isCheckingDb && (
-          <div
-            className={`mt-3 p-3 rounded-xl border-2 text-xs font-bold ${
-              dbStatusInfo.type === 'success'
-                ? 'bg-[#E0F2FE] border-[#0284C7] text-[#0369A1]'
-                : 'bg-[#FEE2E2] border-[#EF4444] text-[#B91C1C]'
-            }`}
-          >
-            {dbStatusInfo.message}
-          </div>
-        )}
-
-        {/* Progress bar saat sinkronisasi aktif */}
-        {isSyncingCpanel && (
-          <div className="mt-3 space-y-1">
-            <div className="w-full h-2.5 bg-slate-200 border border-[#0F172A] rounded-full overflow-hidden">
-              <div
-                className="h-full bg-[#0284C7] transition-all duration-300"
-                style={{ width: `${syncProgress}%` }}
-              />
-            </div>
-            <p className="text-[10px] font-bold text-[#0369A1] uppercase text-right">
-              Mengirim data ke cPanel... {syncProgress}%
-            </p>
-          </div>
-        )}
-
-        {lastSyncStatus && !isSyncingCpanel && (
-          <div
-            className={`mt-3 p-3 rounded-xl border-2 text-xs font-bold ${
-              lastSyncStatus.type === 'success'
-                ? 'bg-[#D1FAE5] border-[#059669] text-[#065F46]'
-                : 'bg-[#FEE2E2] border-[#EF4444] text-[#B91C1C]'
-            }`}
-          >
-            {lastSyncStatus.message}
-          </div>
-        )}
       </Card>
 
 

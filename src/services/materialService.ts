@@ -1,32 +1,27 @@
-/**
- * @license
- * SPDX-License-Identifier: Apache-2.0
- */
-
-import { apiClient, API_ENDPOINTS } from '../lib/apiClient';
-import { ApiMaterial, ApiMaterialTransaction } from '../types/api';
+import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { SupabaseMaterial, SupabaseMaterialTransaction } from '../types/supabase';
 import { Material, MaterialLog, MaterialCategory } from '../types';
-
-function parseMetaJson(raw: any): Record<string, any> {
-  if (!raw) return {};
-  if (typeof raw === 'object') return raw;
-  try {
-    return JSON.parse(String(raw));
-  } catch {
-    return {};
-  }
-}
+import { isUuidFormat } from '../utils/uuid';
 
 export const materialService = {
-  async getMaterials(projectId?: string): Promise<ApiMaterial[]> {
+  async getMaterials(projectId?: string): Promise<SupabaseMaterial[]> {
+    if (!isSupabaseConfigured) {
+      return [];
+    }
     try {
-      const res = await apiClient.get<any>(API_ENDPOINTS.SETTING, {
-        scope: 'materials',
-        project_id: projectId || undefined
-      });
-      return apiClient.extractArray<ApiMaterial>(res, 'materials');
-    } catch (err) {
-      console.warn('[DATAKU] Gagal memuat materials dari /setting.php:', err);
+      let query = supabase.from('materials').select('*');
+      if (projectId && isUuidFormat(projectId)) {
+        query = query.eq('project_id', String(projectId));
+      }
+      const { data, error } = await query.order('name', { ascending: true });
+
+      if (error) {
+        console.warn('Error getting materials:', error.message);
+        return [];
+      }
+      return data || [];
+    } catch (err: any) {
+      console.warn('Network error getting materials:', err?.message || err);
       return [];
     }
   },
@@ -39,85 +34,78 @@ export const materialService = {
     stock: number;
     minimum_stock?: number;
     created_by?: string;
-  }): Promise<ApiMaterial> {
-    const payload = {
+  }): Promise<SupabaseMaterial> {
+    if (!isSupabaseConfigured) {
+      throw new Error('Supabase database is not configured.');
+    }
+    if (!isUuidFormat(material.project_id)) {
+      throw new Error('Project ID tidak valid.');
+    }
+    const insertData: Record<string, any> = {
       project_id: material.project_id.trim(),
       name: material.name.trim(),
       category: material.category,
       unit: material.unit || 'pcs',
       stock: Number(material.stock) || 0,
-      minimum_stock: Number(material.minimum_stock) || 5,
-      created_by: material.created_by || undefined
+      minimum_stock: Number(material.minimum_stock) || 5
     };
 
-    const res = await apiClient.post<any>(API_ENDPOINTS.SAVE, {
-      entity: 'materials',
-      action: 'create',
-      data: payload
-    });
-    return apiClient.extractItem<ApiMaterial>(res, 'material') || ({ id: `MAT-${Date.now()}`, ...payload } as ApiMaterial);
+    if (material.created_by && isUuidFormat(material.created_by)) {
+      insertData.created_by = material.created_by.trim();
+    }
+
+    const { data, error } = await supabase
+      .from('materials')
+      .insert([insertData])
+      .select()
+      .single();
+
+    if (error) {
+      console.error('Error creating material:', error);
+      throw error;
+    }
+    return data;
   },
 
-  async updateMaterial(id: string, updates: Partial<ApiMaterial>): Promise<ApiMaterial> {
-    const payload = {
-      id,
-      ...updates,
-      updated_at: new Date().toISOString()
-    };
-    const res = await apiClient.post<any>(API_ENDPOINTS.SAVE, {
-      entity: 'materials',
-      action: 'update',
-      id,
-      data: payload
-    });
-    return apiClient.extractItem<ApiMaterial>(res, 'material') || (payload as ApiMaterial);
+  async updateMaterialStock(id: string, newStock: number): Promise<SupabaseMaterial> {
+    if (!isSupabaseConfigured) {
+      throw new Error('Supabase database is not configured.');
+    }
+    if (!isUuidFormat(id)) {
+      throw new Error('Material ID tidak valid.');
+    }
+    const { data, error } = await supabase
+      .from('materials')
+      .update({ stock: Math.max(0, Number(newStock) || 0) })
+      .eq('id', id)
+      .select()
+      .single();
+
+    if (error) {
+      console.error('Error updating material stock:', error);
+      throw error;
+    }
+    return data;
   },
 
-  async updateMaterialStock(id: string, newStock: number): Promise<ApiMaterial> {
-    return this.updateMaterial(id, { stock: Math.max(0, Number(newStock) || 0) });
-  },
-
-  async deleteMaterial(id: string): Promise<void> {
-    await apiClient.post(API_ENDPOINTS.SAVE, {
-      entity: 'materials',
-      action: 'delete',
-      id
-    });
-  },
-
-  async getMaterialTransactions(projectId?: string): Promise<ApiMaterialTransaction[]> {
+  async getMaterialTransactions(projectId?: string): Promise<SupabaseMaterialTransaction[]> {
+    if (!isSupabaseConfigured) {
+      return [];
+    }
     try {
-      const res = await apiClient.get<any>(API_ENDPOINTS.TRANSACTIONS, {
-        project_id: projectId || undefined,
-        record_kind: 'material'
-      });
-      const rows = apiClient.extractArray<any>(res, 'transactions');
-      return rows
-        .filter(r => {
-          const meta = parseMetaJson(r.meta_json);
-          return meta.record_kind === 'material' || Boolean(meta.material_id);
-        })
-        .map(r => {
-          const meta = parseMetaJson(r.meta_json);
-          return {
-            id: String(r.id),
-            project_id: String(r.project_id),
-            material_id: String(meta.material_id || r.material_id || ''),
-            transaction_type: meta.material_tx_type || r.tx_type || r.transaction_type || 'in',
-            quantity: Number(meta.quantity ?? r.quantity ?? 0),
-            unit_price: Number(meta.unit_price ?? r.unit_price ?? 0),
-            supplier: meta.supplier || r.recipient || '',
-            purpose: meta.purpose || '',
-            transaction_date: r.tx_date || r.transaction_date || '',
-            transaction_time: meta.transaction_time || r.transaction_time,
-            transaction_at: meta.transaction_at || r.transaction_at,
-            description: r.description || meta.description || '',
-            created_by: r.created_by,
-            created_at: r.created_at
-          };
-        });
-    } catch (err) {
-      console.warn('[DATAKU] Gagal memuat log material dari /transactions.php:', err);
+      let query = supabase.from('material_transactions').select('*');
+      if (projectId && isUuidFormat(projectId)) {
+        query = query.eq('project_id', String(projectId));
+      }
+      const { data, error } = await query.order('transaction_date', { ascending: false });
+
+      if (error) {
+        console.warn('Error getting material transactions:', error.message);
+        return [];
+      }
+      return data || [];
+    } catch (err: any) {
+      console.warn('Network error getting material transactions:', err?.message || err);
       return [];
     }
   },
@@ -134,93 +122,114 @@ export const materialService = {
     transaction_date?: string;
     description?: string;
     created_by?: string;
-  }): Promise<ApiMaterialTransaction> {
+  }): Promise<SupabaseMaterialTransaction> {
+    if (!isSupabaseConfigured) {
+      throw new Error('Supabase database is not configured.');
+    }
+    if (!isUuidFormat(log.project_id)) {
+      throw new Error('Project ID tidak valid.');
+    }
+    if (!isUuidFormat(log.material_id)) {
+      throw new Error('Material ID tidak valid.');
+    }
     const txType = log.transaction_type || log.type || 'in';
-    const fullDate = log.transaction_date || new Date().toISOString();
-    const txTime = fullDate.includes('T') ? fullDate.split('T')[1].substring(0, 8) : '07:00:00';
-    const qty = Number(log.quantity) || 0;
-    const price = Number(log.unit_price) || 0;
-
-    const meta = {
-      record_kind: 'material',
-      material_id: log.material_id.trim(),
-      material_tx_type: txType,
-      quantity: qty,
-      unit_price: price,
-      supplier: log.supplier || '',
-      purpose: log.purpose || '',
-      transaction_time: txTime,
-      transaction_at: fullDate
-    };
-
-    const res = await apiClient.post<any>(API_ENDPOINTS.TRANSACTIONS, {
-      project_id: log.project_id.trim(),
-      tx_type: `material_${txType}`,
-      tx_date: fullDate.substring(0, 10),
-      category: 'Material',
-      amount: qty * price,
-      recipient: log.supplier || '',
-      description: log.description || '',
-      meta_json: JSON.stringify(meta),
-      created_by: log.created_by || undefined
-    });
-
-    const created = apiClient.extractItem<any>(res, 'transaction');
-    return {
-      id: String(created?.id || `MLOG-${Date.now()}`),
+    const insertData: Record<string, any> = {
       project_id: log.project_id.trim(),
       material_id: log.material_id.trim(),
       transaction_type: txType,
-      quantity: qty,
-      unit_price: price,
+      quantity: Number(log.quantity) || 0,
+      unit_price: Number(log.unit_price) || 0,
       supplier: log.supplier || '',
       purpose: log.purpose || '',
-      transaction_date: fullDate.substring(0, 10),
-      transaction_time: txTime,
-      transaction_at: fullDate,
-      description: log.description || '',
-      created_by: log.created_by
+      transaction_date: log.transaction_date ? log.transaction_date.substring(0, 10) : new Date().toISOString().substring(0, 10),
+      transaction_time: log.transaction_date && log.transaction_date.includes('T') ? log.transaction_date.split('T')[1].substring(0, 8) : '07:00:00',
+      transaction_at: log.transaction_date || new Date().toISOString(),
+      description: log.description || ''
     };
+
+    if (log.created_by && isUuidFormat(log.created_by)) {
+      insertData.created_by = log.created_by.trim();
+    }
+
+    const { data, error } = await supabase
+      .from('material_transactions')
+      .insert([insertData])
+      .select()
+      .single();
+
+    if (error) {
+      console.error('Error creating material transaction:', error);
+      throw error;
+    }
+    return data;
   },
 
-  async updateMaterialTransaction(
-    id: string,
-    updates: {
-      quantity?: number;
-      unit_price?: number;
-      supplier?: string;
-      purpose?: string;
-      transaction_date?: string;
-      description?: string;
-      transaction_type?: string;
+  async updateMaterialTransaction(id: string, updates: {
+    quantity?: number;
+    unit_price?: number;
+    supplier?: string;
+    purpose?: string;
+    transaction_date?: string;
+    description?: string;
+    transaction_type?: string;
+  }): Promise<SupabaseMaterialTransaction> {
+    if (!isSupabaseConfigured) {
+      throw new Error('Supabase database is not configured.');
     }
-  ): Promise<ApiMaterialTransaction> {
-    const qty = updates.quantity !== undefined ? Number(updates.quantity) : undefined;
-    const price = updates.unit_price !== undefined ? Number(updates.unit_price) : undefined;
-    const meta: Record<string, any> = {
-      record_kind: 'material',
-      ...(qty !== undefined ? { quantity: qty } : {}),
-      ...(price !== undefined ? { unit_price: price } : {}),
-      ...(updates.supplier !== undefined ? { supplier: updates.supplier } : {}),
-      ...(updates.purpose !== undefined ? { purpose: updates.purpose } : {}),
-      ...(updates.transaction_type !== undefined ? { material_tx_type: updates.transaction_type } : {})
-    };
-    const payload: Record<string, any> = {
-      id,
-      ...(updates.description !== undefined ? { description: updates.description } : {}),
-      ...(updates.transaction_date !== undefined ? { tx_date: updates.transaction_date.substring(0, 10) } : {}),
-      meta_json: JSON.stringify(meta)
-    };
-    await apiClient.put(API_ENDPOINTS.TRANSACTIONS, payload, { id });
-    return payload as ApiMaterialTransaction;
+    if (!isUuidFormat(id)) {
+      throw new Error('Material transaction ID tidak valid.');
+    }
+
+    const payload: Record<string, any> = {};
+    if (updates.quantity !== undefined) payload.quantity = Number(updates.quantity) || 0;
+    if (updates.unit_price !== undefined) payload.unit_price = Number(updates.unit_price) || 0;
+    if (updates.supplier !== undefined) payload.supplier = updates.supplier;
+    if (updates.purpose !== undefined) payload.purpose = updates.purpose;
+    if (updates.transaction_date !== undefined) {
+      payload.transaction_date = updates.transaction_date.substring(0, 10);
+      payload.transaction_at = updates.transaction_date;
+      if (updates.transaction_date.includes('T')) {
+        payload.transaction_time = updates.transaction_date.split('T')[1].substring(0, 8);
+      }
+    }
+    if (updates.description !== undefined) payload.description = updates.description;
+    if (updates.transaction_type !== undefined) payload.transaction_type = updates.transaction_type;
+
+    const { data, error } = await supabase
+      .from('material_transactions')
+      .update(payload)
+      .eq('id', id)
+      .select()
+      .single();
+
+    if (error) {
+      console.error('Error updating material transaction:', error);
+      throw error;
+    }
+    return data;
   },
 
   async deleteMaterialTransaction(id: string): Promise<void> {
-    await apiClient.delete(API_ENDPOINTS.TRANSACTIONS, { id }, { id });
+    if (!isSupabaseConfigured) {
+      throw new Error('Supabase database is not configured.');
+    }
+    if (!isUuidFormat(id)) {
+      throw new Error('Material transaction ID tidak valid.');
+    }
+
+    const { error } = await supabase
+      .from('material_transactions')
+      .delete()
+      .eq('id', id);
+
+    if (error) {
+      console.error('Error deleting material transaction:', error);
+      throw error;
+    }
   }
 };
 
-export function mapApiMaterialToApp(sm: ApiMaterial): Material {
+export function mapSupabaseMaterialToApp(sm: SupabaseMaterial): Material {
   return {
     id: sm.id,
     projectId: sm.project_id,
@@ -232,10 +241,7 @@ export function mapApiMaterialToApp(sm: ApiMaterial): Material {
   };
 }
 
-export function mapApiMaterialLogToApp(
-  smt: ApiMaterialTransaction,
-  materialsMap: Map<string, Material>
-): MaterialLog {
+export function mapSupabaseMaterialLogToApp(smt: SupabaseMaterialTransaction, materialsMap: Map<string, Material>): MaterialLog {
   const mat = materialsMap.get(smt.material_id);
   const matName = mat ? mat.name : 'Material';
   const matUnit = mat ? mat.unit : 'pcs';
@@ -256,16 +262,10 @@ export function mapApiMaterialLogToApp(
   return {
     id: smt.id,
     projectId: smt.project_id,
-    type,
+    type: type,
     materialId: smt.material_id,
     materialName: matName,
-    date:
-      smt.transaction_at ||
-      (smt.transaction_date && smt.transaction_time
-        ? `${smt.transaction_date}T${smt.transaction_time}+07:00`
-        : smt.transaction_date) ||
-      smt.created_at ||
-      new Date().toISOString(),
+    date: smt.transaction_at || (smt.transaction_date && smt.transaction_time ? `${smt.transaction_date}T${smt.transaction_time}+07:00` : smt.transaction_date) || smt.created_at || new Date().toISOString(),
     amount: qty,
     unit: matUnit,
     pricePerUnit: price,
@@ -278,3 +278,4 @@ export function mapApiMaterialLogToApp(
     photos: []
   };
 }
+

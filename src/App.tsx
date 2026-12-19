@@ -1,9 +1,11 @@
+import { RpcTest } from "./components/RpcTest";
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
 
 import React, { useState } from 'react';
+import { isSupabaseConfigured } from './lib/supabase';
 import { AppProvider, useApp } from './context/AppContext';
 import { AuthScreen } from './pages/Auth';
 import { DesktopSidebar, HeaderBanner, MobileBottomNav } from './components/Navigation';
@@ -71,8 +73,6 @@ function resolveTabFromUrl(): string {
 const MainAppContent: React.FC = () => {
   const {
     state,
-    activeToast,
-    dismissToast,
     addProject,
     addDanaMasuk,
     addPengeluaran,
@@ -84,7 +84,13 @@ const MainAppContent: React.FC = () => {
     addDailyReport
   } = useApp();
 
-  const isAuthenticated = Boolean(state.currentUser);
+  const [bypassSupabase, setBypassSupabase] = useState(() => {
+    return localStorage.getItem("dataku_bypass_supabase") === "true";
+  });
+
+  const [isAuthenticated, setIsAuthenticated] = useState(() => {
+    return localStorage.getItem("dataku_auth") === "true";
+  });
   const [currentTab, setCurrentTabState] = useState(() => resolveTabFromUrl());
 
   const setTab = React.useCallback((newTab: string) => {
@@ -132,7 +138,7 @@ const MainAppContent: React.FC = () => {
   >(null);
 
   if (!isAuthenticated) {
-    return <AuthScreen onAuthSuccess={() => setCurrentTabState('beranda')} />;
+    return <AuthScreen onAuthSuccess={() => setIsAuthenticated(true)} />;
   }
 
   // Handle Quick Action sheet openings
@@ -187,14 +193,6 @@ const MainAppContent: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex font-sans text-[#0F172A] pb-24 lg:pb-0">
-      {activeToast && (
-        <Toast
-          key={activeToast.id}
-          message={activeToast.message}
-          type={activeToast.type}
-          onClose={dismissToast}
-        />
-      )}
       {/* Desktop Sidebar / Mobile Drawer Navigation */}
       <DesktopSidebar
         currentTab={currentTab}
@@ -473,8 +471,12 @@ const MainAppContent: React.FC = () => {
         {activeSheet === 'buat_proyek' && (
           <ProyekForm
             onSubmit={async (data) => {
-              await addProject(data);
-              setActiveSheet(null);
+              try {
+                await addProject(data);
+                setActiveSheet(null);
+              } catch {
+                // error is notified through toast
+              }
             }}
             onCancel={() => setActiveSheet(null)}
           />
@@ -562,6 +564,7 @@ const MainAppContent: React.FC = () => {
 export default function App() {
   return (
     <AppProvider>
+      <RpcTest />
       <MainAppContent />
     </AppProvider>
   );

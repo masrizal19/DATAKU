@@ -1,68 +1,93 @@
-/**
- * @license
- * SPDX-License-Identifier: Apache-2.0
- */
-
-import { apiClient, API_ENDPOINTS } from '../lib/apiClient';
-import { ApiTransaction } from '../types/api';
+import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { SupabaseTransaction } from '../types/supabase';
 import { Transaction } from '../types';
-
-function parseMetaJson(raw: any): Record<string, any> {
-  if (!raw) return {};
-  if (typeof raw === 'object') return raw;
-  try {
-    return JSON.parse(String(raw));
-  } catch {
-    return {};
-  }
-}
+import { isUuidFormat } from '../utils/uuid';
 
 export const transactionService = {
-  async getTransactions(projectId?: string): Promise<ApiTransaction[]> {
-    const res = await apiClient.get<any>(API_ENDPOINTS.TRANSACTIONS, {
-      project_id: projectId || undefined
-    });
-    const rows = apiClient.extractArray<any>(res, 'transactions');
+  async getTransactions(projectId?: string): Promise<SupabaseTransaction[]> {
+    if (!isSupabaseConfigured) {
+      return [];
+    }
+    let query = supabase.from('transactions').select('*');
+    if (projectId && isUuidFormat(projectId)) {
+      query = query.eq('project_id', String(projectId));
+    }
 
-    const normalized: ApiTransaction[] = rows.map(row => {
-      const meta = parseMetaJson(row.meta_json);
-      const txType = row.tx_type || row.transaction_type || row.type || 'expense';
-      const txDate = row.tx_date || row.transaction_at || row.transaction_date || row.created_at || '';
+    try {
+      // 1. Prioritas sorting: display_order ASC, transaction_at ASC, id ASC as fallback
+      const { data, error } = await query
+        .order('display_order', { ascending: true, nullsFirst: false })
+        .order('transaction_at', { ascending: true })
+        .order('id', { ascending: true });
 
-      return {
-        ...row,
-        id: String(row.id),
-        project_id: String(row.project_id || ''),
-        transaction_type: txType,
-        type: txType,
-        category: row.category || meta.category || '',
-        amount: Number(row.amount) || 0,
-        recipient: row.recipient || meta.recipient || meta.source_or_recipient || '',
-        description: row.description || meta.description || meta.notes || '',
-        payment_method: row.payment_method || meta.payment_method || 'Kas Tunai',
-        transaction_date: txDate ? String(txDate).substring(0, 10) : '',
-        transaction_time:
-          row.transaction_time ||
-          meta.transaction_time ||
-          (String(txDate).includes('T') ? String(txDate).split('T')[1].substring(0, 8) : '07:00:00'),
-        transaction_at: row.transaction_at || meta.transaction_at || txDate,
-        display_order: Number(row.display_order) || 0,
-        week_number: Number(row.week_number || meta.week_number) || undefined,
-        created_at: row.created_at
-      };
-    });
-
-    return normalized.sort((a, b) => {
-      const orderA = Number(a.display_order) || 0;
-      const orderB = Number(b.display_order) || 0;
-      if (orderA !== orderB && orderA > 0 && orderB > 0) {
-        return orderA - orderB;
+      if (error) {
+        // Fallback jika kolom display_order belum ada di db pengguna
+        if (error.message.includes('display_order') || error.code === '42703') {
+          console.warn('Kolom display_order tidak ditemukan, menggunakan urutan default created_at');
+          const fallbackQuery = supabase.from('transactions').select('*');
+          if (projectId && isUuidFormat(projectId)) {
+            fallbackQuery.eq('project_id', String(projectId));
+          }
+          const { data: fbData, error: fbError } = await fallbackQuery
+            .order('created_at', { ascending: true })
+            .order('id', { ascending: true });
+          if (fbError) throw fbError;
+          return fbData || [];
+        }
+        throw error;
       }
-      const timeA = new Date(a.transaction_at || a.transaction_date || a.created_at || 0).getTime();
-      const timeB = new Date(b.transaction_at || b.transaction_date || b.created_at || 0).getTime();
-      if (timeA !== timeB) return timeA - timeB;
-      return String(a.id || '').localeCompare(String(b.id || ''));
-    });
+
+      // Self-healing migration: Jika ada transaksi yang belum memiliki display_order (> 0)
+      if (data && data.length > 0) {
+        const needMigration = data.some(t => t.display_order === null || t.display_order === 0);
+        if (needMigration) {
+          console.log(`Migrating display_order sequentially for project ${projectId}...`);
+          // Urutkan berdasarkan transaction_at ASC, kemudian id ASC
+          const sortedForMigration = [...data].sort((a, b) => {
+            const dateA = new Date(a.transaction_at || a.transaction_date || a.created_at || 0).getTime();
+            const dateB = new Date(b.transaction_at || b.transaction_date || b.created_at || 0).getTime();
+            if (dateA !== dateB) return dateA - dateB;
+            return (a.id || '').localeCompare(b.id || '');
+          });
+
+          const updates = sortedForMigration.map((t, idx) => ({
+            id: t.id,
+            display_order: idx + 1
+          }));
+
+          // Jalankan update secara batch
+          const promises = updates.map(item => {
+            if (!isUuidFormat(item.id)) return Promise.resolve();
+            return supabase
+              .from('transactions')
+              .update({ display_order: item.display_order })
+              .eq('id', item.id);
+          });
+          
+          try {
+            await Promise.all(promises);
+            // Tempelkan nilai display_order baru secara lokal agar langsung ter-render dengan urutan yang benar
+            sortedForMigration.forEach((t, idx) => {
+              t.display_order = idx + 1;
+            });
+            return sortedForMigration;
+          } catch (mErr) {
+            console.error('Error during batch display_order migration:', mErr);
+          }
+        }
+      }
+
+      return data || [];
+    } catch (err) {
+      console.error('Error fetching sorted transactions, falling back to basic created_at:', err);
+      const safeQuery = supabase.from('transactions').select('*');
+      if (projectId && isUuidFormat(projectId)) {
+        safeQuery.eq('project_id', String(projectId));
+      }
+      const { data, error } = await safeQuery.order('transaction_at', { ascending: true });
+      if (error) throw error;
+      return data || [];
+    }
   },
 
   async createTransaction(tx: {
@@ -74,79 +99,132 @@ export const transactionService = {
     recipient?: string;
     description?: string;
     transaction_date?: string;
-    payment_method?: string;
-    week_number?: number;
     created_by?: string;
     display_order?: number;
-    meta_json?: Record<string, any>;
-  }): Promise<ApiTransaction> {
+  }): Promise<SupabaseTransaction> {
+    if (!isSupabaseConfigured) {
+      throw new Error('Supabase database is not configured.');
+    }
+    if (!isUuidFormat(tx.project_id)) {
+      throw new Error('Project ID tidak valid.');
+    }
+
+    // Hitung display_order otomatis jika tidak diberikan (mencari max + 1)
+    let displayOrder = tx.display_order;
+    if (displayOrder === undefined) {
+      try {
+        let maxQuery = supabase
+          .from('transactions')
+          .select('display_order')
+          .eq('project_id', tx.project_id);
+
+        if (tx.created_by && isUuidFormat(tx.created_by)) {
+          maxQuery = maxQuery.eq('created_by', tx.created_by);
+        }
+
+        const { data, error } = await maxQuery
+          .order('display_order', { ascending: false })
+          .limit(1);
+
+        if (!error && data && data.length > 0) {
+          displayOrder = (Number(data[0].display_order) || 0) + 1;
+        } else {
+          displayOrder = 1;
+        }
+      } catch (err) {
+        displayOrder = 1;
+      }
+    }
+
     const txType = tx.transaction_type || tx.type || 'expense';
-    const nowIso = new Date().toISOString();
-    const txDateFull = tx.transaction_date || nowIso;
-    const txTime = txDateFull.includes('T') ? txDateFull.split('T')[1].substring(0, 8) : '07:00:00';
-
-    const meta = {
-      ...(tx.meta_json || {}),
-      payment_method: tx.payment_method || 'Kas Tunai',
-      transaction_time: txTime,
-      transaction_at: txDateFull,
-      week_number: tx.week_number || undefined,
-      source_or_recipient: tx.recipient || ''
-    };
-
-    const payload: Record<string, any> = {
+    const insertData: Record<string, any> = {
       project_id: tx.project_id.trim(),
-      tx_type: txType,
-      tx_date: txDateFull.substring(0, 10),
+      transaction_type: txType,
       category: tx.category,
       amount: Number(tx.amount) || 0,
       recipient: tx.recipient || '',
       description: tx.description || '',
-      payment_method: tx.payment_method || 'Kas Tunai',
-      display_order: tx.display_order ?? 0,
-      week_number: tx.week_number,
-      created_by: tx.created_by || undefined,
-      meta_json: JSON.stringify(meta)
+      transaction_date: tx.transaction_date ? tx.transaction_date.substring(0, 10) : new Date().toISOString().substring(0, 10),
+      transaction_time: tx.transaction_date && tx.transaction_date.includes('T') ? tx.transaction_date.split('T')[1].substring(0, 8) : '07:00:00',
+      transaction_at: tx.transaction_date || new Date().toISOString(),
+      display_order: displayOrder,
+      updated_at: new Date().toISOString()
     };
 
-    const res = await apiClient.post<any>(API_ENDPOINTS.TRANSACTIONS, payload);
-    const created = apiClient.extractItem<any>(res, 'transaction');
-    return {
-      id: String(created?.id || `TX-${Date.now()}`),
-      project_id: payload.project_id,
-      transaction_type: txType,
-      type: txType,
-      category: payload.category,
-      amount: payload.amount,
-      recipient: payload.recipient,
-      description: payload.description,
-      payment_method: payload.payment_method,
-      transaction_date: payload.tx_date,
-      transaction_time: txTime,
-      transaction_at: txDateFull,
-      display_order: Number(created?.display_order ?? payload.display_order) || 0,
-      week_number: tx.week_number,
-      created_by: payload.created_by
-    };
+    if (tx.created_by && isUuidFormat(tx.created_by)) {
+      insertData.created_by = tx.created_by.trim();
+      insertData.mandor_id = tx.created_by.trim();
+    }
+
+    try {
+      const { data, error } = await supabase
+        .from('transactions')
+        .insert([insertData])
+        .select()
+        .single();
+
+      if (!error) return data;
+
+      // Handle missing columns with fallbacks
+      if (error.message.includes('mandor_id') || error.code === '42703') {
+        console.warn('mandor_id column missing, retrying with only created_by...');
+        const { mandor_id, ...dataWithoutMandorId } = insertData;
+        const { data: d2, error: e2 } = await supabase
+          .from('transactions')
+          .insert([dataWithoutMandorId])
+          .select()
+          .single();
+        if (!e2) return d2;
+
+        if (e2.message.includes('display_order') || e2.code === '42703') {
+          console.warn('display_order column missing, retrying without display_order...');
+          const { display_order, ...dataWithoutBoth } = dataWithoutMandorId;
+          const { data: d3, error: e3 } = await supabase
+            .from('transactions')
+            .insert([dataWithoutBoth])
+            .select()
+            .single();
+          if (e3) throw e3;
+          return d3;
+        }
+        throw e2;
+      }
+
+      if (error.message.includes('display_order') || error.code === '42703') {
+        console.warn('display_order column missing during insert, retrying without it');
+        const { display_order, ...safeInsertData } = insertData;
+        const { data: safeData, error: safeError } = await supabase
+          .from('transactions')
+          .insert([safeInsertData])
+          .select()
+          .single();
+        if (safeError) throw safeError;
+        return safeData;
+      }
+      throw error;
+    } catch (err) {
+      console.error('Error creating transaction:', err);
+      throw err;
+    }
   },
 
-  async updateTransaction(
-    id: string,
-    updates: {
-      category?: string;
-      amount?: number;
-      recipient?: string;
-      description?: string;
-      transaction_date?: string;
-      transaction_type?: string;
-      type?: string;
-      display_order?: number;
-      week_number?: number;
-      meta_json?: Record<string, any>;
+  async updateTransaction(id: string, updates: {
+    category?: string;
+    amount?: number;
+    recipient?: string;
+    description?: string;
+    transaction_date?: string;
+    transaction_type?: string;
+    type?: string;
+    display_order?: number;
+  }): Promise<SupabaseTransaction> {
+    if (!isSupabaseConfigured) {
+      throw new Error('Supabase database is not configured.');
     }
-  ): Promise<ApiTransaction> {
+    if (!isUuidFormat(id)) {
+      throw new Error('Transaction ID tidak valid.');
+    }
     const updateData: Record<string, any> = {
-      id,
       updated_at: new Date().toISOString()
     };
     if (updates.category !== undefined) updateData.category = updates.category;
@@ -154,47 +232,84 @@ export const transactionService = {
     if (updates.recipient !== undefined) updateData.recipient = updates.recipient;
     if (updates.description !== undefined) updateData.description = updates.description;
     if (updates.transaction_date !== undefined) {
-      updateData.tx_date = updates.transaction_date.substring(0, 10);
-      updateData.transaction_date = updateData.tx_date;
+      updateData.transaction_date = updates.transaction_date.substring(0, 10);
       updateData.transaction_at = updates.transaction_date;
       if (updates.transaction_date.includes('T')) {
         updateData.transaction_time = updates.transaction_date.split('T')[1].substring(0, 8);
       }
     }
     const txType = updates.transaction_type || updates.type;
-    if (txType !== undefined) {
-      updateData.tx_type = txType;
-      updateData.transaction_type = txType;
-    }
+    if (txType !== undefined) updateData.transaction_type = txType;
     if (updates.display_order !== undefined) updateData.display_order = updates.display_order;
-    if (updates.week_number !== undefined) updateData.week_number = updates.week_number;
-    if (updates.meta_json !== undefined) updateData.meta_json = JSON.stringify(updates.meta_json);
+    // Ensure we are saving updated_at explicitly
+    updateData.updated_at = new Date().toISOString();
 
-    const res = await apiClient.put<any>(API_ENDPOINTS.TRANSACTIONS, updateData, { id });
-    return apiClient.extractItem<ApiTransaction>(res, 'transaction') || (updateData as ApiTransaction);
+    try {
+      const { data, error } = await supabase
+        .from('transactions')
+        .update(updateData)
+        .eq('id', id)
+        .select()
+        .single();
+
+      if (error) {
+        if (error.message.includes('display_order') || error.code === '42703') {
+          console.warn('display_order column missing during update, retrying without it');
+          const { display_order, ...safeUpdateData } = updateData;
+          const { data: safeData, error: safeError } = await supabase
+            .from('transactions')
+            .update(safeUpdateData)
+            .eq('id', id)
+            .select()
+            .single();
+          if (safeError) throw safeError;
+          return safeData;
+        }
+        throw error;
+      }
+      return data;
+    } catch (err) {
+      console.error('Error updating transaction:', err);
+      throw err;
+    }
   },
 
-  /**
-   * Simpan urutan drag-and-drop transaksi melalui POST /reorder.php
-   */
-  async updateTransactionsOrder(
-    items: { id: string; display_order: number }[],
-    projectId?: string
-  ): Promise<void> {
-    if (!items || items.length === 0) return;
-    await apiClient.post(API_ENDPOINTS.REORDER, {
-      project_id: projectId || undefined,
-      items,
-      order: items.map(i => i.id)
+  async updateTransactionsOrder(items: { id: string; display_order: number }[]): Promise<void> {
+    if (!isSupabaseConfigured) return;
+    const promises = items.map(item => {
+      if (!isUuidFormat(item.id)) return Promise.resolve();
+      return supabase
+        .from('transactions')
+        .update({ display_order: item.display_order })
+        .eq('id', item.id);
     });
+    try {
+      await Promise.all(promises);
+    } catch (err) {
+      console.error('Error updating transactions order batch:', err);
+    }
   },
 
   async deleteTransaction(id: string): Promise<void> {
-    await apiClient.delete(API_ENDPOINTS.TRANSACTIONS, { id }, { id });
+    if (!isSupabaseConfigured) {
+      throw new Error('Supabase database is not configured.');
+    }
+    if (!isUuidFormat(id)) {
+      throw new Error('Transaction ID tidak valid.');
+    }
+    const { error } = await supabase
+      .from('transactions')
+      .delete()
+      .eq('id', id);
+
+    if (error) {
+      console.error('Error deleting transaction:', error);
+      throw error;
+    }
   }
 };
 
-export function mapApiTransactionToApp(st: ApiTransaction): Transaction {
+export function mapSupabaseTransactionToApp(st: SupabaseTransaction): Transaction {
   let type: 'DANA_MASUK' | 'PENGELUARAN' | 'UPAH_TUKANG' = 'PENGELUARAN';
   const rawType = (st.transaction_type || st.type || '').toString().toUpperCase();
   if (rawType === 'INCOME' || rawType === 'DANA_MASUK' || rawType === 'MASUK') {
@@ -208,23 +323,16 @@ export function mapApiTransactionToApp(st: ApiTransaction): Transaction {
   return {
     id: st.id,
     projectId: st.project_id,
-    type,
-    date:
-      st.transaction_at ||
-      (st.transaction_date && st.transaction_time
-        ? `${st.transaction_date}T${st.transaction_time}+07:00`
-        : st.transaction_date) ||
-      st.created_at ||
-      new Date().toISOString(),
+    type: type,
+    date: st.transaction_at || (st.transaction_date && st.transaction_time ? `${st.transaction_date}T${st.transaction_time}+07:00` : st.transaction_date) || st.created_at || new Date().toISOString(),
     amount: Number(st.amount) || 0,
-    category:
-      st.category ||
-      (type === 'DANA_MASUK' ? 'Dana Masuk' : type === 'UPAH_TUKANG' ? 'Upah Tukang' : 'Pengeluaran'),
+    category: st.category || (type === 'DANA_MASUK' ? 'Dana Masuk' : type === 'UPAH_TUKANG' ? 'Upah Tukang' : 'Pengeluaran'),
     sourceOrRecipient: st.recipient || 'Lainnya',
-    paymentMethod: st.payment_method || 'Kas Tunai',
+    paymentMethod: 'Kas Tunai',
     notes: st.description || '',
     photos: [],
-    displayOrder: Number(st.display_order) || 0,
+    displayOrder: st.display_order || 0,
     createdAt: st.created_at
   };
 }
+

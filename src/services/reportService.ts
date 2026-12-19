@@ -1,19 +1,24 @@
-/**
- * @license
- * SPDX-License-Identifier: Apache-2.0
- */
-
-import { apiClient, API_ENDPOINTS } from '../lib/apiClient';
-import { ApiDailyReport } from '../types/api';
+import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { SupabaseDailyReport } from '../types/supabase';
 import { DailyReport } from '../types';
+import { isUuidFormat } from '../utils/uuid';
 
 export const reportService = {
-  async getDailyReports(projectId?: string): Promise<ApiDailyReport[]> {
-    const res = await apiClient.get<any>(API_ENDPOINTS.SETTING, {
-      scope: 'daily_reports',
-      project_id: projectId || undefined
-    });
-    return apiClient.extractArray<ApiDailyReport>(res, 'documents');
+  async getDailyReports(projectId?: string): Promise<SupabaseDailyReport[]> {
+    if (!isSupabaseConfigured) {
+      return [];
+    }
+    let query = supabase.from('daily_reports').select('*');
+    if (projectId && isUuidFormat(projectId)) {
+      query = query.eq('project_id', String(projectId));
+    }
+    const { data, error } = await query.order('report_date', { ascending: false });
+
+    if (error) {
+      console.error('Error getting daily reports:', error);
+      throw error;
+    }
+    return data || [];
   },
 
   async createDailyReport(report: {
@@ -26,64 +31,49 @@ export const reportService = {
     obstacles?: string;
     notes?: string;
     created_by?: string;
-  }): Promise<ApiDailyReport> {
-    const fullDate = report.report_date || new Date().toISOString();
-    const reportTime = fullDate.includes('T') ? fullDate.split('T')[1].substring(0, 8) : '07:00:00';
-    const meta = {
-      record_kind: 'daily_report',
+  }): Promise<SupabaseDailyReport> {
+    if (!isSupabaseConfigured) {
+      throw new Error('Supabase database is not configured.');
+    }
+    if (!isUuidFormat(report.project_id)) {
+      throw new Error('Project ID tidak valid.');
+    }
+    const insertData: Record<string, any> = {
+      project_id: report.project_id.trim(),
+      report_date: report.report_date ? report.report_date.substring(0, 10) : new Date().toISOString().substring(0, 10),
+      report_time: report.report_date && report.report_date.includes('T') ? report.report_date.split('T')[1].substring(0, 8) : '07:00:00',
+      report_at: report.report_date || new Date().toISOString(),
       weather: report.weather || 'Cerah',
       worker_count: Number(report.worker_count) || 0,
       work_description: report.work_description || '',
       materials_used: report.materials_used || '',
       obstacles: report.obstacles || '',
-      notes: report.notes || '',
-      report_time: reportTime,
-      report_at: fullDate
-    };
-    const payload = {
-      project_id: report.project_id.trim(),
-      report_date: fullDate.substring(0, 10),
-      report_time: reportTime,
-      report_at: fullDate,
-      weather: meta.weather,
-      worker_count: meta.worker_count,
-      work_description: meta.work_description,
-      materials_used: meta.materials_used,
-      obstacles: meta.obstacles,
-      notes: meta.notes,
-      created_by: report.created_by || undefined,
-      meta_json: JSON.stringify(meta)
+      notes: report.notes || ''
     };
 
-    const res = await apiClient.post<any>(API_ENDPOINTS.SAVE, {
-      entity: 'documents',
-      action: 'create',
-      data: payload
-    });
-    return (
-      apiClient.extractItem<ApiDailyReport>(res, 'document') ||
-      ({ id: `REP-${Date.now()}`, ...payload } as ApiDailyReport)
-    );
-  },
+    if (report.created_by && isUuidFormat(report.created_by)) {
+      insertData.created_by = report.created_by.trim();
+    }
 
-  async deleteDailyReport(id: string): Promise<void> {
-    await apiClient.post(API_ENDPOINTS.SAVE, {
-      entity: 'documents',
-      action: 'delete',
-      id
-    });
+    const { data, error } = await supabase
+      .from('daily_reports')
+      .insert([insertData])
+      .select()
+      .single();
+
+    if (error) {
+      console.error('Error creating daily report:', error);
+      throw error;
+    }
+    return data;
   }
 };
 
-export function mapApiDailyReportToApp(sdr: ApiDailyReport): DailyReport {
+export function mapSupabaseDailyReportToApp(sdr: SupabaseDailyReport): DailyReport {
   return {
     id: sdr.id,
     projectId: sdr.project_id,
-    date:
-      sdr.report_at ||
-      (sdr.report_date && sdr.report_time ? `${sdr.report_date}T${sdr.report_time}+07:00` : sdr.report_date) ||
-      sdr.created_at ||
-      new Date().toISOString(),
+    date: sdr.report_at || (sdr.report_date && sdr.report_time ? `${sdr.report_date}T${sdr.report_time}+07:00` : sdr.report_date) || sdr.created_at || new Date().toISOString(),
     weather: sdr.weather || 'Cerah',
     workerCount: Number(sdr.worker_count) || 0,
     todayWork: sdr.work_description || '',
@@ -94,3 +84,4 @@ export function mapApiDailyReportToApp(sdr: ApiDailyReport): DailyReport {
     photos: []
   };
 }
+
