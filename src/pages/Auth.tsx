@@ -132,19 +132,24 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
       completeAuth(response, normalizedIdentifier);
     } catch (err: any) {
       if (err instanceof ApiError) {
-        if (err.status > 0 && err.message) {
-          setError(err.message);
-        } else if (err.status === 401 || err.status === 403) {
+        if (err.status === 401 || err.status === 422 || err.status === 403) {
+          const isGenericFallback = !err.message || err.message.startsWith('Permintaan ke server gagal');
           setError(
-            authView === 'activate'
+            !isGenericFallback
+              ? err.message
+              : authView === 'activate'
               ? 'Kode aktivasi atau kredensial tidak valid.'
               : 'Username/email atau PIN/password salah.'
           );
+        } else if (err.status >= 500) {
+          setError(err.message || `Terjadi kesalahan pada server (HTTP ${err.status}).`);
+        } else if (err.status > 0 && err.message) {
+          setError(err.message);
         } else {
           setError(err.message || 'Gagal menghubungi server API.');
         }
       } else {
-        setError('Gagal menghubungi server cPanel. Periksa koneksi internet Anda.');
+        setError('Gagal menghubungi server API. Periksa koneksi internet Anda.');
       }
     } finally {
       setIsSubmitting(false);
@@ -302,6 +307,11 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
         </form>
 
         <div className="mt-4 pt-4 border-t border-[#F1F5F9] space-y-3 select-none">
+          {!isActivate && (
+            <div className="p-2.5 bg-[#F0F9FF] border border-[#BAE6FD] rounded-xl text-[10px] font-bold text-[#0369A1] text-center leading-relaxed">
+              Akun admin aktif: <span className="font-black">FAUJI19</span> atau <span className="font-black">PAUJI</span> (atau email terdaftar). Jika akun belum aktif atau lupa PIN, gunakan tautan <span className="font-black">Aktivasi Akun</span> di bawah atau hubungi administrator.
+            </div>
+          )}
           <p className="text-center text-[11px] text-[#64748B] font-semibold uppercase">
             {isActivate ? 'Sudah punya akun aktif? ' : 'Akun belum diaktivasi? '}
             <button
