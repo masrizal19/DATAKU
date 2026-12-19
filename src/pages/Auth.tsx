@@ -7,7 +7,8 @@ import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { Card, Button, Input, Toast } from '../components/Common';
 import { Sparkles, Loader2 } from 'lucide-react';
-import { apiClient, setAuthToken, ApiError } from '../lib/apiClient';
+import { ApiError } from '../lib/apiClient';
+import { authService } from '../services/authService';
 
 interface AuthProps {
   onAuthSuccess: () => void;
@@ -42,31 +43,7 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
     setPin(e.target.value);
   };
 
-  const completeAuth = (response: any, fallbackIdentifier: string) => {
-    const token =
-      response?.token ||
-      response?.access_token ||
-      response?.data?.token ||
-      response?.data?.access_token ||
-      null;
-
-    const userObj =
-      response?.user ||
-      response?.mandor ||
-      response?.data?.user ||
-      response?.data?.mandor ||
-      null;
-
-    const isSuccess = response?.success === true || Boolean(token) || Boolean(userObj);
-    if (!isSuccess) {
-      setError(response?.message || 'Username/email atau PIN/password tidak valid.');
-      return false;
-    }
-
-    if (token) {
-      setAuthToken(String(token));
-    }
-
+  const completeAuth = (userObj: any, fallbackIdentifier: string, isActivateMode: boolean) => {
     const userId = String(userObj?.id || userObj?.user_id || userObj?.mandor_id || '').trim();
     const displayName = String(userObj?.full_name || userObj?.username || fallbackIdentifier).trim();
 
@@ -78,7 +55,7 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
     }
 
     setToast({
-      message: authView === 'activate'
+      message: isActivateMode
         ? `Akun berhasil diaktivasi. Selamat datang, ${displayName}!`
         : `Login berhasil. Selamat datang, ${displayName}!`,
       type: 'success'
@@ -89,7 +66,6 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
     setTimeout(() => {
       onAuthSuccess();
     }, 300);
-    return true;
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -113,23 +89,17 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
 
     setIsSubmitting(true);
     try {
-      const response =
+      const result =
         authView === 'activate'
-          ? await apiClient.authActivate<any>({
+          ? await authService.activate({
               identifier: normalizedIdentifier,
-              username: isEmail ? undefined : normalizedIdentifier,
-              email: isEmail ? normalizedIdentifier : undefined,
-              pin: trimmedPin,
               password: trimmedPin,
-              full_name: fullName.trim() || undefined,
-              activation_code: activationCode.trim() || undefined
+              fullName: fullName.trim() || undefined,
+              activationCode: activationCode.trim() || undefined
             })
-          : await apiClient.authLogin<any>({
-              identifier: normalizedIdentifier,
-              password: trimmedPin
-            });
+          : await authService.login(normalizedIdentifier, trimmedPin);
 
-      completeAuth(response, normalizedIdentifier);
+      completeAuth(result.user, normalizedIdentifier, authView === 'activate');
     } catch (err: any) {
       if (err instanceof ApiError) {
         if (err.status === 401 || err.status === 422 || err.status === 403) {
