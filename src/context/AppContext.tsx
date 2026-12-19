@@ -4,7 +4,12 @@
  */
 
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
-import { apiClient, clearAuthToken } from '../lib/apiClient';
+import {
+  apiClient,
+  API_ENDPOINTS,
+  clearLocalAuthSession,
+  setUnauthorizedHandler
+} from '../lib/apiClient';
 import { projectService, mapApiProjectToProject } from '../services/projectService';
 import {
   workerService,
@@ -88,6 +93,7 @@ interface AppContextType {
   updateCurrentUser: (user: User) => Promise<void>;
   restoreAllState: (newState: AppState) => void;
   syncAllToCpanel: () => Promise<{ success: boolean; payload: CpanelSavePayload; message: string }>;
+  importDumpToCpanel: (dumpPayload?: any) => Promise<{ success: boolean; message: string }>;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -187,6 +193,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       type: toastType
     });
   }, []);
+
+  // Cegah redirect loop di dalam iframe saat 401 / sesi habis
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      localStorage.removeItem(ACTIVE_PROJECT_KEY);
+      setState(prev => (prev.currentUser ? { ...prev, currentUser: null } : prev));
+      triggerNotification('Sesi berakhir atau tidak valid. Silakan login kembali.', 'WARNING');
+    });
+    return () => {
+      setUnauthorizedHandler(null);
+    };
+  }, [triggerNotification]);
 
   const applySettingsToState = useCallback((dbRow: any) => {
     if (!dbRow) return;
@@ -504,17 +522,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const logoutUser = () => {
     apiClient.authLogout().catch(() => {});
-    clearAuthToken();
-    localStorage.removeItem('dataku_auth');
-    localStorage.removeItem('dataku_user');
-    localStorage.removeItem('dataku_mandor_id');
-    localStorage.removeItem('dataku_pin');
+    clearLocalAuthSession();
     localStorage.removeItem(ACTIVE_PROJECT_KEY);
     setState(prev => ({
       ...prev,
       currentUser: null
     }));
-    window.location.reload();
   };
 
   const addProject = async (proj: Omit<Project, 'id' | 'isArchived' | 'isActive'>) => {
@@ -1388,13 +1401,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }> => {
     const payload = buildCpanelSavePayload(state, masterWorkers, identityConfig, printSettings);
     try {
-      await apiClient.post('/save.php', {
+      await apiClient.post(API_ENDPOINTS.SAVE, {
         entity: 'full_sync',
         action: 'sync',
         data: payload
       });
 
-      await apiClient.post('/setting.php', {
+      await apiClient.post(API_ENDPOINTS.SETTING, {
         mandor_id: state.currentUser?.id || undefined,
         settings: payload.app_settings
       });
@@ -1406,6 +1419,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const msg = `Gagal sinkron ke cPanel: ${err?.message || 'Periksa endpoint /save.php & CORS server.'}`;
       triggerNotification(msg, 'ALERT');
       return { success: false, payload, message: msg };
+    }
+  };
+
+  const importDumpToCpanel = async (dumpPayload?: any): Promise<{ success: boolean; message: string }> => {
+    const payload =
+      dumpPayload && typeof dumpPayload === 'object'
+        ? dumpPayload
+        : buildCpanelSavePayload(state, masterWorkers, identityConfig, printSettings);
+    try {
+      const res = await apiClient.importDump<any>(payload);
+      const msg =
+        res?.message ||
+        `Import dump berhasil dikirim ke /import_dump.php.`;
+      await loadProjects();
+      triggerNotification(msg, 'INFO');
+      return { success: true, message: msg };
+    } catch (err: any) {
+      const msg = `Gagal import dump ke cPanel: ${err?.message || 'Periksa endpoint /import_dump.php & CORS server.'}`;
+      triggerNotification(msg, 'ALERT');
+      return { success: false, message: msg };
     }
   };
 
@@ -1456,7 +1489,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         deleteMaterial,
         updateCurrentUser,
         restoreAllState,
-        syncAllToCpanel
+        syncAllToCpanel,
+        importDumpToCpanel
       }}
     >
       {children}

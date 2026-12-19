@@ -84,9 +84,7 @@ const MainAppContent: React.FC = () => {
     addDailyReport
   } = useApp();
 
-  const [isAuthenticated, setIsAuthenticated] = useState(() => {
-    return localStorage.getItem("dataku_auth") === "true";
-  });
+  const isAuthenticated = Boolean(state.currentUser);
   const [currentTab, setCurrentTabState] = useState(() => resolveTabFromUrl());
 
   const setTab = React.useCallback((newTab: string) => {
@@ -134,7 +132,7 @@ const MainAppContent: React.FC = () => {
   >(null);
 
   if (!isAuthenticated) {
-    return <AuthScreen onAuthSuccess={() => setIsAuthenticated(true)} />;
+    return <AuthScreen onAuthSuccess={() => setCurrentTabState('beranda')} />;
   }
 
   // Handle Quick Action sheet openings

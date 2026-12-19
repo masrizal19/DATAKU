@@ -3,15 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * Klien HTTP terpusat untuk backend API flat cPanel (PHP + MySQL) DATAKU.
- * Default utama dan fallback selalu diarahkan ke https://dataku.mkverse.my.id/api.
+ * Default utama dan fallback selalu diarahkan ke https://api-dataku.mkverse.my.id.
  */
 
-export const DEFAULT_API_BASE_URL = 'https://dataku.mkverse.my.id/api';
+export const DEFAULT_API_BASE_URL = 'https://api-dataku.mkverse.my.id';
 const rawBaseUrl = (import.meta.env.VITE_API_BASE_URL || DEFAULT_API_BASE_URL).trim();
 export const API_BASE_URL = (rawBaseUrl || DEFAULT_API_BASE_URL).replace(/\/+$/, '');
 export const AUTH_TOKEN_KEY = 'dataku_auth_token';
 
-// Daftar endpoint flat cPanel PHP yang resmi digunakan aplikasi
+// Daftar endpoint flat cPanel PHP di root domain API (tanpa /api ganda)
 export const API_ENDPOINTS = {
   AUTH_LOGIN: '/auth.php?action=login',
   AUTH_ACTIVATE: '/auth.php?action=activate',
@@ -20,6 +20,7 @@ export const API_ENDPOINTS = {
   DATABASE_STATUS: '/database.php?action=status',
   SETTING: '/setting.php',
   SAVE: '/save.php',
+  IMPORT_DUMP: '/import_dump.php',
   PROJECTS: '/projects.php',
   WEEKS: '/weeks.php',
   TRANSACTIONS: '/transactions.php',
@@ -28,6 +29,25 @@ export const API_ENDPOINTS = {
 } as const;
 
 let memoryAuthToken: string | null = null;
+let unauthorizedHandler: (() => void) | null = null;
+let handlingUnauthorized = false;
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+export function clearLocalAuthSession(): void {
+  memoryAuthToken = null;
+  try {
+    localStorage.removeItem(AUTH_TOKEN_KEY);
+    localStorage.removeItem('dataku_auth');
+    localStorage.removeItem('dataku_user');
+    localStorage.removeItem('dataku_mandor_id');
+    localStorage.removeItem('dataku_pin');
+  } catch {
+    // Abaikan jika penyimpanan browser tidak tersedia
+  }
+}
 
 export function getAuthToken(): string | null {
   if (memoryAuthToken) return memoryAuthToken;
@@ -171,6 +191,21 @@ export async function apiRequest<T = any>(endpoint: string, options: RequestOpti
     }
 
     if (!response.ok) {
+      // Cegah redirect loop di dalam iframe: bersihkan sesi lokal dan arahkan ke login via state
+      if (response.status === 401 && !skipAuth) {
+        clearLocalAuthSession();
+        if (unauthorizedHandler && !handlingUnauthorized) {
+          handlingUnauthorized = true;
+          try {
+            unauthorizedHandler();
+          } finally {
+            setTimeout(() => {
+              handlingUnauthorized = false;
+            }, 300);
+          }
+        }
+      }
+
       const serverMessage =
         (parsed && typeof parsed === 'object' && (parsed.message || parsed.error)) ||
         `Permintaan ke server gagal (${response.status}).`;
@@ -211,6 +246,8 @@ export const apiClient = {
   getToken: getAuthToken,
   setToken: setAuthToken,
   clearToken: clearAuthToken,
+  clearSession: clearLocalAuthSession,
+  setUnauthorizedHandler,
   isConfigured: isApiConfigured,
 
   get<T = any>(
@@ -251,12 +288,26 @@ export const apiClient = {
     return apiRequest<T>(endpoint, { method: 'POST', body: formData, params, timeoutMs: 45000 });
   },
 
-  // Helper autentikasi & status database cPanel flat
-  authLogin<T = any>(payload: { username: string; pin: string }) {
+  // Helper autentikasi, status database, & import dump cPanel flat
+  authLogin<T = any>(payload: {
+    identifier: string;
+    username?: string;
+    email?: string;
+    pin?: string;
+    password?: string;
+  }) {
     return apiRequest<T>(API_ENDPOINTS.AUTH_LOGIN, { method: 'POST', body: payload, skipAuth: true });
   },
 
-  authActivate<T = any>(payload: { username: string; pin: string; full_name?: string; activation_code?: string }) {
+  authActivate<T = any>(payload: {
+    identifier?: string;
+    username?: string;
+    email?: string;
+    pin: string;
+    password?: string;
+    full_name?: string;
+    activation_code?: string;
+  }) {
     return apiRequest<T>(API_ENDPOINTS.AUTH_ACTIVATE, { method: 'POST', body: payload, skipAuth: true });
   },
 
@@ -270,6 +321,14 @@ export const apiClient = {
 
   databaseStatus<T = any>() {
     return apiRequest<T>(API_ENDPOINTS.DATABASE_STATUS, { method: 'GET' });
+  },
+
+  importDump<T = any>(payload: any) {
+    return apiRequest<T>(API_ENDPOINTS.IMPORT_DUMP, {
+      method: 'POST',
+      body: payload,
+      timeoutMs: 60000
+    });
   },
 
   extractArray<T = any>(response: any, fallbackKey?: string): T[] {

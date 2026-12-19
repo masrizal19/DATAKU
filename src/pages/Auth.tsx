@@ -17,7 +17,7 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
   const { loginUser } = useApp();
   const [authView, setAuthView] = useState<'splash' | 'login' | 'activate'>('splash');
 
-  const [username, setUsername] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [pin, setPin] = useState('');
   const [fullName, setFullName] = useState('');
   const [activationCode, setActivationCode] = useState('');
@@ -34,15 +34,15 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
     }
   }, [authView]);
 
-  const handleUsernameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setUsername(e.target.value.toUpperCase().replace(/\s+/g, ''));
+  const handleIdentifierChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setIdentifier(e.target.value.replace(/\s+/g, ''));
   };
 
   const handlePinChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setPin(e.target.value.replace(/[^0-9]/g, '').slice(0, 6));
+    setPin(e.target.value);
   };
 
-  const completeAuth = (response: any, fallbackUsername: string) => {
+  const completeAuth = (response: any, fallbackIdentifier: string) => {
     const token =
       response?.token ||
       response?.access_token ||
@@ -59,7 +59,7 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
 
     const isSuccess = response?.success === true || Boolean(token) || Boolean(userObj);
     if (!isSuccess) {
-      setError(response?.message || 'Username atau PIN tidak valid.');
+      setError(response?.message || 'Username/email atau PIN/password tidak valid.');
       return false;
     }
 
@@ -68,7 +68,7 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
     }
 
     const userId = String(userObj?.id || userObj?.user_id || userObj?.mandor_id || '').trim();
-    const displayName = String(userObj?.full_name || userObj?.username || fallbackUsername).trim();
+    const displayName = String(userObj?.full_name || userObj?.username || fallbackIdentifier).trim();
 
     localStorage.setItem('dataku_auth', 'true');
     localStorage.setItem('dataku_user', displayName);
@@ -88,7 +88,7 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
 
     setTimeout(() => {
       onAuthSuccess();
-    }, 600);
+    }, 300);
     return true;
   };
 
@@ -97,38 +97,48 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
     if (isSubmitting) return;
     setError(null);
 
-    const trimmedUsername = username.trim().toUpperCase();
+    const rawIdentifier = identifier.trim();
+    const isEmail = rawIdentifier.includes('@');
+    const normalizedIdentifier = isEmail ? rawIdentifier.toLowerCase() : rawIdentifier.toUpperCase();
     const trimmedPin = pin.trim();
 
-    if (!trimmedUsername) {
-      setError('Username wajib diisi.');
+    if (!normalizedIdentifier) {
+      setError('Username (contoh: PAUJI) atau email wajib diisi.');
       return;
     }
     if (!trimmedPin || trimmedPin.length < 4) {
-      setError('PIN wajib diisi (minimal 4 angka).');
+      setError('PIN atau password wajib diisi (minimal 4 karakter).');
       return;
     }
 
     setIsSubmitting(true);
     try {
+      const authPayload = {
+        identifier: normalizedIdentifier,
+        username: isEmail ? undefined : normalizedIdentifier,
+        email: isEmail ? normalizedIdentifier : undefined,
+        pin: trimmedPin,
+        password: trimmedPin
+      };
+
       const response =
         authView === 'activate'
           ? await apiClient.authActivate<any>({
-              username: trimmedUsername,
-              pin: trimmedPin,
+              ...authPayload,
               full_name: fullName.trim() || undefined,
               activation_code: activationCode.trim() || undefined
             })
-          : await apiClient.authLogin<any>({
-              username: trimmedUsername,
-              pin: trimmedPin
-            });
+          : await apiClient.authLogin<any>(authPayload);
 
-      completeAuth(response, trimmedUsername);
+      completeAuth(response, normalizedIdentifier);
     } catch (err: any) {
       if (err instanceof ApiError) {
         if (err.status === 401 || err.status === 403) {
-          setError(authView === 'activate' ? 'Kode aktivasi atau kredensial tidak valid.' : 'Username atau PIN salah.');
+          setError(
+            authView === 'activate'
+              ? 'Kode aktivasi atau kredensial tidak valid.'
+              : 'Username/email atau PIN/password salah.'
+          );
         } else {
           setError(err.message);
         }
@@ -142,7 +152,7 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
 
   const handleLupaPin = () => {
     setToast({
-      message: 'Silakan hubungi administrator proyek Anda untuk mereset PIN.',
+      message: 'Silakan hubungi administrator proyek Anda untuk mereset PIN/password.',
       type: 'info'
     });
   };
@@ -223,11 +233,12 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <Input
-            label="USERNAME *"
+            label="USERNAME / EMAIL *"
             type="text"
-            value={username}
-            onChange={handleUsernameChange}
-            placeholder="Masukkan username mandor"
+            autoComplete="username"
+            value={identifier}
+            onChange={handleIdentifierChange}
+            placeholder="Contoh: PAUJI atau email@domain.com"
             disabled={isSubmitting}
           />
 
@@ -253,14 +264,12 @@ export const AuthScreen: React.FC<AuthProps> = ({ onAuthSuccess }) => {
           )}
 
           <Input
-            label="PIN *"
+            label="PIN / PASSWORD *"
             type="password"
-            inputMode="numeric"
-            pattern="[0-9]*"
-            maxLength={6}
+            autoComplete="current-password"
             value={pin}
             onChange={handlePinChange}
-            placeholder="Masukkan PIN"
+            placeholder="Masukkan PIN atau password"
             disabled={isSubmitting}
           />
 

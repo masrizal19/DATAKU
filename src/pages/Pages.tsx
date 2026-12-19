@@ -6,7 +6,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { storageService } from '../services/storageService';
-import { apiClient, API_BASE_URL } from '../lib/apiClient';
+import { apiClient, API_BASE_URL, API_ENDPOINTS } from '../lib/apiClient';
 import { buildCpanelSavePayload, buildMysqlDumpSql, downloadTextFile } from '../utils/migrationExport';
 import { Card, Button, Badge, Modal, Input, TextArea, Select } from '../components/Common';
 import { formatRupiah, formatTanggal, formatTanggalWaktu } from '../utils/format';
@@ -3416,7 +3416,8 @@ export const SettingsView: React.FC = () => {
     triggerNotification,
     masterWorkers,
     identityConfig,
-    syncAllToCpanel
+    syncAllToCpanel,
+    importDumpToCpanel
   } = useApp();
   const [sheetsConfig, setSheetsConfig] = useState<GoogleSheetsConnection>(loadGoogleSheetsConnection);
   const [syncingSheets, setSyncingSheets] = useState(false);
@@ -3636,7 +3637,7 @@ export const SettingsView: React.FC = () => {
     }
 
     try {
-      await apiClient.post('/setting.php', {
+      await apiClient.post(API_ENDPOINTS.SETTING, {
         action: 'change_pin',
         mandor_id: state.currentUser?.id || undefined,
         current_pin: pinCurrent,
@@ -3681,6 +3682,33 @@ export const SettingsView: React.FC = () => {
 
     try {
       const result = await syncAllToCpanel();
+      setSyncProgress(100);
+      setLastSyncStatus({
+        type: result.success ? 'success' : 'error',
+        message: result.message
+      });
+    } finally {
+      clearInterval(progressTimer);
+      setTimeout(() => {
+        setIsSyncingCpanel(false);
+        setSyncProgress(0);
+      }, 600);
+    }
+  };
+
+  // Send normalized dump payload directly to POST /import_dump.php
+  const handleImportDumpToCpanel = async () => {
+    if (isSyncingCpanel) return;
+    setIsSyncingCpanel(true);
+    setLastSyncStatus(null);
+    setSyncProgress(30);
+
+    const progressTimer = setInterval(() => {
+      setSyncProgress(prev => (prev < 85 ? prev + 15 : prev));
+    }, 250);
+
+    try {
+      const result = await importDumpToCpanel();
       setSyncProgress(100);
       setLastSyncStatus({
         type: result.success ? 'success' : 'error',
@@ -4434,7 +4462,7 @@ export const SettingsView: React.FC = () => {
             <button
               type="button"
               onClick={handleSyncToCpanel}
-              disabled={isSyncingCpanel}
+              disabled={isSyncingCpanel || isCheckingDb}
               className="w-full py-2.5 bg-[#0284C7] hover:bg-[#0369A1] border-2 border-[#0F172A] rounded-xl font-extrabold text-xs text-white transition-all cursor-pointer shadow-neo-sm flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
             >
               {isSyncingCpanel ? (
@@ -4444,6 +4472,22 @@ export const SettingsView: React.FC = () => {
                 </>
               ) : (
                 'Sync ke cPanel (/save.php)'
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleImportDumpToCpanel}
+              disabled={isSyncingCpanel || isCheckingDb}
+              className="w-full py-2 bg-[#4F46E5] hover:bg-[#4338CA] border-2 border-[#0F172A] rounded-xl font-extrabold text-[11px] text-white transition-all cursor-pointer shadow-neo-sm flex items-center justify-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed"
+            >
+              {isSyncingCpanel ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Mengimpor Dump...
+                </>
+              ) : (
+                'Import Dump (/import_dump.php)'
               )}
             </button>
 
