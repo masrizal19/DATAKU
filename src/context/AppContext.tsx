@@ -16,14 +16,9 @@ import { transactionService, mapSupabaseTransactionToApp } from '../services/tra
 import { materialService, mapSupabaseMaterialToApp, mapSupabaseMaterialLogToApp } from '../services/materialService';
 import { reportService, mapSupabaseDailyReportToApp } from '../services/reportService';
 import { fundService } from '../services/fundService';
-import {
-  getMandorUuid,
-  MANDOR_PAUJI_UID,
-  DEFAULT_MANDOR_USERNAME,
-  resolveMandorDisplayName
-} from '../services/userService';
+import { getMandorUuid } from '../services/userService';
 import { isUuidFormat } from '../utils/uuid';
-import { AppState, User, Project, Transaction, WalletTransfer, Wallet, Material, MaterialLog, Worker, MasterWorker, DailyReport, Notification, MaterialCategory, AppIdentityConfig } from '../types';
+import { AppState, User, Project, Transaction, Material, MaterialLog, Worker, MasterWorker, DailyReport, Notification, MaterialCategory, AppIdentityConfig } from '../types';
 import { identityService, DEFAULT_IDENTITY_CONFIG } from '../services/identityService';
 import { appSettingsService, mapDbToIdentity, mapDbToPrintSettings, APP_SETTINGS_STORAGE_KEY } from '../services/appSettingsService';
 import { printSettingsService } from '../services/printSettingsService';
@@ -44,10 +39,9 @@ interface AppContextType {
   masterWorkers: MasterWorker[];
   loadWorkers: () => Promise<void>;
   addNextWeek: () => Promise<void>;
-  loginUser: (emailOrPhone: string, mandorIdFromAuth?: string, displayNameFromAuth?: string) => void;
+  loginUser: (emailOrPhone: string, mandorIdFromAuth?: string) => void;
   logoutUser: () => void;
   addProject: (proj: Omit<Project, 'id' | 'isArchived' | 'isActive'>) => Promise<void>;
-  refreshProjects: () => Promise<void>;
   setActiveProject: (id: string) => void;
   archiveProject: (id: string) => Promise<void>;
   updateProject: (proj: Project) => Promise<void>;
@@ -87,36 +81,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [state, setState] = useState<AppState>(() => {
     const isAuthenticated = localStorage.getItem("dataku_auth") === "true";
-    const loggedUsername = (localStorage.getItem("dataku_user") || DEFAULT_MANDOR_USERNAME).trim();
+    const loggedUser = localStorage.getItem("dataku_user") || "PAUJI";
     const savedActiveProject = localStorage.getItem(ACTIVE_PROJECT_KEY) || null;
 
     const storedMandorId = localStorage.getItem("dataku_mandor_id");
-    const initialMandorId = (storedMandorId && isUuidFormat(storedMandorId))
-      ? storedMandorId
-      : (loggedUsername.toUpperCase() === DEFAULT_MANDOR_USERNAME ? MANDOR_PAUJI_UID : '');
-    const initialDisplayName = resolveMandorDisplayName(
-      localStorage.getItem("dataku_display_name") || loggedUsername,
-      initialMandorId
-    );
+    const initialMandorId = (storedMandorId && isUuidFormat(storedMandorId)) ? storedMandorId : '';
 
     return {
       currentUser: isAuthenticated ? {
         id: initialMandorId,
-        username: loggedUsername,
-        displayName: initialDisplayName,
-        name: initialDisplayName,
+        name: loggedUser,
         photo: 'https://images.unsplash.com/photo-1560250097-0b93528c311a?w=150&auto=format&fit=crop&q=80',
         phone: '0812-3456-7890',
         email: 'pauji.mandor@dataku.com'
       } : null,
       projects: [],
       activeProjectId: savedActiveProject,
-      projectLoadError: null,
       transactions: [],
-      walletTransfers: [],
-      wallets: [],
-      projectWallets: [],
-      cashSummary: null,
       materials: [],
       materialLogs: [],
       workers: [],
@@ -128,12 +109,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [masterWorkers, setMasterWorkers] = useState<MasterWorker[]>([]);
   const [identityConfig, setIdentityConfig] = useState<AppIdentityConfig>(() => identityService.loadConfig());
   const [printSettings, setPrintSettings] = useState<any>(() => printSettingsService.loadSettings());
-  const payingWorkersRef = React.useRef<Set<string>>(new Set());
-  const inFlightActionsRef = React.useRef<Set<string>>(new Set());
-  const currentUserRef = React.useRef<User | null>(state.currentUser);
-  React.useEffect(() => {
-    currentUserRef.current = state.currentUser;
-  }, [state.currentUser]);
 
   // Method to apply settings received from DB (or Realtime) into React state & localStorage
   const applySettingsToState = useCallback((dbRow: any) => {
@@ -154,23 +129,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setState(prev => {
       if (!prev.currentUser) return prev;
 
-      const resolvedUid = dbRow.mandor_id || prev.currentUser.id;
-      const authUsername =
-        prev.currentUser.username ||
-        localStorage.getItem('dataku_user') ||
-        DEFAULT_MANDOR_USERNAME;
-      const nextDisplayName = resolveMandorDisplayName(
-        dbRow.full_name || dbRow.username || prev.currentUser.displayName || prev.currentUser.name,
-        resolvedUid,
-        dbRow.display_name || dbRow.settings?.display_name
-      );
-
-      const updatedUser: User = {
+      const updatedUser = {
         ...prev.currentUser,
-        id: resolvedUid,
-        username: authUsername,
-        displayName: nextDisplayName,
-        name: nextDisplayName,
+        id: dbRow.mandor_id || prev.currentUser.id,
+        name: dbRow.full_name || dbRow.username || prev.currentUser.name || 'PAUJI',
         photo: dbRow.settings?.avatar_url || dbRow.avatar_url || dbRow.logo_url || prev.currentUser.photo || 'https://images.unsplash.com/photo-1560250097-0b93528c311a?w=150&auto=format&fit=crop&q=80',
         phone: dbRow.phone || prev.currentUser.phone || '0812-3456-7890',
         email: dbRow.email || prev.currentUser.email || 'pauji.mandor@dataku.com',
@@ -181,8 +143,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const hasChanged = 
         prev.currentUser.name !== updatedUser.name ||
-        prev.currentUser.displayName !== updatedUser.displayName ||
-        prev.currentUser.username !== updatedUser.username ||
         prev.currentUser.phone !== updatedUser.phone ||
         prev.currentUser.email !== updatedUser.email ||
         prev.currentUser.address !== updatedUser.address ||
@@ -191,8 +151,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         prev.currentUser.photo !== updatedUser.photo;
 
       if (hasChanged) {
-        if (updatedUser.displayName) {
-          localStorage.setItem("dataku_display_name", updatedUser.displayName);
+        if (updatedUser.name) {
+          localStorage.setItem("dataku_user", updatedUser.name);
         }
         return {
           ...prev,
@@ -300,208 +260,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return true;
   }, [identityConfig, printSettings, state.currentUser, applySettingsToState]);
 
-  // Helper untuk memisahkan transaction_date (YYYY-MM-DD) & transaction_time (HH:mm:ss WIB)
-  const extractDateAndTime = useCallback((raw?: string) => {
-    const now = new Date();
-    const fallbackDate = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Jakarta',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit'
-    }).format(now);
-    const fallbackTime = new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Asia/Jakarta',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false
-    }).format(now);
-
-    if (!raw) {
-      return { datePart: fallbackDate, timePart: fallbackTime };
-    }
-    const str = String(raw).trim();
-    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
-      return { datePart: str, timePart: fallbackTime };
-    }
-    const isoMatch = str.match(/^(\d{4}-\d{2}-\d{2})T(\d{1,2}:\d{2}(?::\d{2})?)/);
-    if (isoMatch && (str.endsWith('+07:00') || !/(Z|[+-]\d{2}:\d{2})$/.test(str))) {
-      const tParts = isoMatch[2].split(':');
-      const normalizedTime = `${tParts[0].padStart(2, '0')}:${tParts[1]}:${tParts[2] || '00'}`;
-      return { datePart: isoMatch[1], timePart: normalizedTime };
-    }
-    const parsed = new Date(str);
-    if (!isNaN(parsed.getTime())) {
-      const datePart = new Intl.DateTimeFormat('en-CA', {
-        timeZone: 'Asia/Jakarta',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit'
-      }).format(parsed);
-      const timePart = new Intl.DateTimeFormat('en-GB', {
-        timeZone: 'Asia/Jakarta',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hour12: false
-      }).format(parsed);
-      return { datePart, timePart };
-    }
-    return { datePart: str.substring(0, 10) || fallbackDate, timePart: fallbackTime };
-  }, []);
-
-  // Domain loader for authoritative cash summary via RPC get_dataku_cash_summary
-  const loadCashSummary = useCallback(async (projectId: string, walletId?: string | null) => {
+  // Domain loader for Transactions
+  const loadTransactions = useCallback(async (projectId: string) => {
     if (!isSupabaseConfigured || !projectId) return;
     try {
-      const currentUser = currentUserRef.current;
-      const effectiveUserId = (currentUser?.id && isUuidFormat(currentUser.id))
-        ? currentUser.id
-        : MANDOR_PAUJI_UID;
-      const resolvedWalletId = await transactionService.resolveProjectWalletId(projectId, walletId);
-      const summary = await transactionService.getCashSummary(projectId, resolvedWalletId, effectiveUserId);
+      const data = await transactionService.getTransactions(projectId);
+      const mapped = data.map(mapSupabaseTransactionToApp);
+      
       setState(prev => {
-        if (
-          prev.cashSummary?.projectId === summary?.projectId &&
-          prev.cashSummary?.totalIncome === summary?.totalIncome &&
-          prev.cashSummary?.totalExpense === summary?.totalExpense &&
-          prev.cashSummary?.balance === summary?.balance &&
-          prev.cashSummary?.walletId === summary?.walletId &&
-          prev.cashSummary?.source === summary?.source
-        ) {
+        // Simple reference check or deep equality check to prevent unnecessary re-renders
+        if (prev.transactions.length === mapped.length && 
+            JSON.stringify(prev.transactions) === JSON.stringify(mapped)) {
           return prev;
         }
         return {
           ...prev,
-          cashSummary: summary
-        };
-      });
-    } catch (err) {
-      console.warn('Error loading cash summary via RPC:', err);
-    }
-  }, []);
-
-  // Domain loader for Notifications (gracefully preserves local notifications if table missing)
-  const loadNotifications = useCallback(async (projectId: string) => {
-    if (!isSupabaseConfigured || !projectId || !isUuidFormat(projectId)) return;
-    try {
-      const currentUser = currentUserRef.current;
-      const effectiveUserId = (currentUser?.id && isUuidFormat(currentUser.id))
-        ? currentUser.id
-        : MANDOR_PAUJI_UID;
-
-      let { data, error } = await supabase
-        .from('notifications')
-        .select('*')
-        .eq('project_id', projectId)
-        .order('created_at', { ascending: false })
-        .limit(50);
-
-      if (error && (error.code === '42703' || error.code === 'PGRST204' || String(error.message || '').includes('project_id'))) {
-        ({ data, error } = await supabase
-          .from('notifications')
-          .select('*')
-          .eq('user_id', effectiveUserId)
-          .order('created_at', { ascending: false })
-          .limit(50));
-      }
-
-      if (error) {
-        if (error.code === '42P01' || error.code === 'PGRST205') {
-          return;
-        }
-        return;
-      }
-
-      if (Array.isArray(data) && data.length > 0) {
-        const dbNotifs: Notification[] = data.map((n: any) => ({
-          id: String(n.id),
-          projectId: n.project_id || projectId,
-          message: n.message || n.title || '',
-          date: n.created_at || n.date || new Date().toISOString(),
-          isRead: Boolean(n.is_read ?? n.read ?? false),
-          type: (String(n.type || 'INFO').toUpperCase() as 'WARNING' | 'ALERT' | 'INFO')
-        }));
-
-        setState(prev => {
-          const existingIds = new Set(dbNotifs.map(n => n.id));
-          const localOnly = prev.notifications.filter(n => !existingIds.has(n.id) && n.id.startsWith('NT-'));
-          return {
-            ...prev,
-            notifications: [...localOnly, ...dbNotifs]
-          };
-        });
-      }
-    } catch {
-      // ignore if notifications table not deployed
-    }
-  }, []);
-
-  // Domain loader for Transactions, Wallet Transfers, Wallets & Cash Summary
-  const loadTransactions = useCallback(async (projectId: string, preferredWalletId?: string | null) => {
-    if (!isSupabaseConfigured || !projectId) return;
-    try {
-      const currentUser = currentUserRef.current;
-      const effectiveUserId = (currentUser?.id && isUuidFormat(currentUser.id))
-        ? currentUser.id
-        : MANDOR_PAUJI_UID;
-      const explicitWalletId = await transactionService.resolveProjectWalletId(projectId, preferredWalletId);
-      const [data, rawTransfers, rawWallets] = await Promise.all([
-        transactionService.getTransactions(projectId, explicitWalletId, effectiveUserId),
-        transactionService.getWalletTransfers(projectId, explicitWalletId, effectiveUserId),
-        transactionService.getWallets(projectId)
-      ]);
-      const mapped = data.map(st => mapSupabaseTransactionToApp(st, projectId));
-      const mappedTransfers: WalletTransfer[] = rawTransfers.map(tr => ({
-        id: tr.id,
-        projectId: tr.project_id ?? projectId,
-        fromWalletId: tr.from_wallet_id ?? null,
-        toWalletId: tr.to_wallet_id ?? null,
-        amount: Number(tr.amount) || 0,
-        date: tr.transaction_date || tr.transfer_date || tr.created_at || new Date().toISOString(),
-        description: tr.description || '',
-        createdAt: tr.created_at
-      }));
-      const mappedWallets: Wallet[] = rawWallets.map(w => ({
-        id: w.id,
-        projectId: w.project_id ?? projectId,
-        name: w.name || '',
-        balance: Number(w.balance) || 0,
-        initialBalance: w.initial_balance !== undefined ? Number(w.initial_balance) || 0 : undefined,
-        updatedAt: w.updated_at
-      }));
-
-      const matchedWalletId = explicitWalletId || mappedWallets[0]?.id || null;
-      const summary = await transactionService.getCashSummary(projectId, matchedWalletId, effectiveUserId);
-
-      setState(prev => {
-        const sameTx =
-          prev.transactions.length === mapped.length &&
-          JSON.stringify(prev.transactions) === JSON.stringify(mapped);
-        const prevTransfers = prev.walletTransfers || [];
-        const sameTransfers =
-          prevTransfers.length === mappedTransfers.length &&
-          JSON.stringify(prevTransfers) === JSON.stringify(mappedTransfers);
-        const prevWallets = prev.wallets || [];
-        const sameWallets =
-          prevWallets.length === mappedWallets.length &&
-          JSON.stringify(prevWallets) === JSON.stringify(mappedWallets);
-        const sameSummary =
-          prev.cashSummary?.projectId === summary?.projectId &&
-          prev.cashSummary?.totalIncome === summary?.totalIncome &&
-          prev.cashSummary?.totalExpense === summary?.totalExpense &&
-          prev.cashSummary?.balance === summary?.balance &&
-          prev.cashSummary?.walletId === summary?.walletId;
-
-        if (sameTx && sameTransfers && sameWallets && sameSummary) {
-          return prev;
-        }
-        return {
-          ...prev,
-          transactions: mapped,
-          walletTransfers: mappedTransfers,
-          wallets: mappedWallets,
-          cashSummary: summary
+          transactions: mapped
         };
       });
     } catch (err) {
@@ -591,49 +365,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const loadProjects = useCallback(async () => {
     if (!isSupabaseConfigured) return;
     try {
-      const currentUser = currentUserRef.current;
-      const activeProjectId = activeProjectIdRef.current;
+      console.log('[DATAKU] Loading projects...');
+      let currentUser: any;
+      let activeProjectId: string | null = null;
 
-      const mandorUuid =
-        (currentUser?.id && isUuidFormat(currentUser.id))
-          ? currentUser.id
-          : ((await getMandorUuid(currentUser?.username || currentUser?.name)) || MANDOR_PAUJI_UID);
+      setState(prev => {
+        currentUser = prev.currentUser;
+        activeProjectId = prev.activeProjectId;
+        return prev;
+      });
 
-      const res = await projectService.fetchProjectsFromWallets(mandorUuid);
-
-      if (res.hadError) {
-        console.error('[DATAKU] Gagal memuat proyek dari dataku_project_wallets:', res.errorMessage);
-        setState(prev => ({
-          ...prev,
-          projectLoadError: res.errorMessage || 'Gagal memuat daftar proyek dari database.'
-        }));
-        return;
-      }
-
-      const data = res.projects;
-      const projectWalletsList = res.projectWallets;
+      console.log('[DATAKU] Fetching mandor UUID for:', currentUser?.name);
+      const mandorUuid = await getMandorUuid(currentUser?.name);
+      console.log('[DATAKU] Mandor UUID:', mandorUuid);
+      
+      console.log('[DATAKU] Fetching projects from projectService...');
+      const data = await projectService.getProjects(mandorUuid);
+      console.log('[DATAKU] Projects fetched:', data?.length);
       const storedActiveId = localStorage.getItem(ACTIVE_PROJECT_KEY);
-      const pwByProjectId = new Map(
-        projectWalletsList.map(pw => [pw.project_id, pw])
-      );
 
-      const mapped = data.map(p => mapSupabaseProjectToProject(p, storedActiveId, pwByProjectId.get(p.id) || null));
+      const mapped = data.map(p => mapSupabaseProjectToProject(p, storedActiveId));
 
       let nextActiveId = storedActiveId || activeProjectId;
-      const activeExists = Boolean(
-        nextActiveId && mapped.some(p => p.id === nextActiveId && !p.isArchived)
-      );
+      const activeExists = mapped.some(p => p.id === nextActiveId && !p.isArchived);
       if (!activeExists) {
-        const firstActive = mapped.find(p => !p.isArchived) || mapped[0];
-        nextActiveId = firstActive ? firstActive.id : null;
+        const firstActive = mapped.find(p => !p.isArchived);
+        nextActiveId = firstActive ? firstActive.id : (mapped[0]?.id || null);
       }
 
       if (nextActiveId) {
         localStorage.setItem(ACTIVE_PROJECT_KEY, nextActiveId);
-        activeProjectIdRef.current = nextActiveId;
       } else {
         localStorage.removeItem(ACTIVE_PROJECT_KEY);
-        activeProjectIdRef.current = null;
       }
 
       const updatedProjects = mapped.map(p => ({
@@ -644,105 +407,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setState(prev => ({
         ...prev,
         projects: updatedProjects,
-        projectWallets: projectWalletsList,
-        activeProjectId: nextActiveId,
-        projectLoadError: res.errorMessage || null
+        activeProjectId: nextActiveId
       }));
 
       if (nextActiveId) {
-        const nextActiveProj = updatedProjects.find(p => p.id === nextActiveId);
         await Promise.all([
-          loadTransactions(nextActiveId, nextActiveProj?.walletId ?? null),
+          loadTransactions(nextActiveId),
           loadMaterials(nextActiveId),
           loadMaterialLogs(nextActiveId),
           loadDailyReports(nextActiveId),
-          loadNotifications(nextActiveId),
           loadWorkers()
         ]);
       }
-    } catch (err: any) {
-      const msg = err?.message || 'Terjadi kesalahan saat memuat dataku_project_wallets.';
-      console.error('Error loading projects from dataku_project_wallets:', err);
-      setState(prev => ({
-        ...prev,
-        projectLoadError: msg
-      }));
+    } catch (err) {
+      console.error('Error loading projects from Supabase:', err);
     }
-  }, [loadTransactions, loadMaterials, loadMaterialLogs, loadDailyReports, loadNotifications, loadWorkers]);
+  }, [loadTransactions, loadMaterials, loadMaterialLogs, loadDailyReports, loadWorkers]);
 
-  const refreshProjectState = useCallback(async (
-    projectId: string,
-    opts?: { includeMaterials?: boolean; includeWorkers?: boolean; walletId?: string | null }
-  ) => {
-    if (!isSupabaseConfigured || !projectId) return;
-    await projectService.syncAllLinkedProjectWallets();
-    const resolvedWalletId = await transactionService.resolveProjectWalletId(projectId, opts?.walletId);
-    const tasks: Promise<any>[] = [
-      loadProjects(),
-      loadTransactions(projectId, resolvedWalletId),
-      loadCashSummary(projectId, resolvedWalletId),
-      loadNotifications(projectId)
-    ];
-    if (opts?.includeMaterials) {
-      tasks.push(loadMaterials(projectId), loadMaterialLogs(projectId));
-    }
-    if (opts?.includeWorkers) {
-      tasks.push(loadWorkers());
-    }
-    await Promise.all(tasks);
-  }, [loadProjects, loadTransactions, loadCashSummary, loadNotifications, loadMaterials, loadMaterialLogs, loadWorkers]);
-
-  // Set Active Project handler: bersihkan state proyek sebelumnya agar wallet/transaksi tidak bocor lintas proyek
+  // Set Active Project handler
   const setActiveProject = useCallback((id: string) => {
     localStorage.setItem(ACTIVE_PROJECT_KEY, id);
-    activeProjectIdRef.current = id;
     setState(prev => ({
       ...prev,
       activeProjectId: id,
-      transactions: [],
-      walletTransfers: [],
-      wallets: [],
-      cashSummary: null,
-      materials: [],
-      materialLogs: [],
-      dailyReports: [],
       projects: prev.projects.map(p => ({
         ...p,
         isActive: p.id === id
       }))
     }));
     if (isSupabaseConfigured && id) {
-      loadProjects();
+      loadTransactions(id);
+      loadMaterials(id);
+      loadMaterialLogs(id);
+      loadDailyReports(id);
+      loadWorkers();
     }
-  }, [loadProjects]);
+  }, [loadTransactions, loadMaterials, loadMaterialLogs, loadDailyReports, loadWorkers]);
 
   const activeProjectIdRef = React.useRef(state.activeProjectId);
   React.useEffect(() => {
     activeProjectIdRef.current = state.activeProjectId;
   }, [state.activeProjectId]);
-
-  // Safety auto-select jika daftar proyek ada namun activeProjectId kosong/tidak cocok
-  useEffect(() => {
-    if (state.projects.length === 0) return;
-    const isCurrentValid = Boolean(
-      state.activeProjectId && state.projects.some(p => p.id === state.activeProjectId)
-    );
-    if (!isCurrentValid) {
-      const firstAvailable = state.projects.find(p => !p.isArchived) || state.projects[0];
-      if (firstAvailable?.id) {
-        localStorage.setItem(ACTIVE_PROJECT_KEY, firstAvailable.id);
-        activeProjectIdRef.current = firstAvailable.id;
-        setState(prev => ({
-          ...prev,
-          activeProjectId: firstAvailable.id,
-          projects: prev.projects.map(p => ({
-            ...p,
-            isActive: p.id === firstAvailable.id
-          }))
-        }));
-      }
-    }
-  }, [state.projects, state.activeProjectId]);
 
   // Realtime listener for cross-device database changes
   useEffect(() => {
@@ -752,47 +457,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const channel = supabase
       .channel('dataku_realtime_sync_all')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'dataku_project_wallets' }, () => {
-        if (activeProjectIdRef.current) {
-          refreshProjectState(activeProjectIdRef.current);
-        } else {
-          loadProjects();
-        }
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, () => {
+        loadProjects();
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'transactions' }, () => {
-        if (activeProjectIdRef.current) {
-          refreshProjectState(activeProjectIdRef.current);
-        } else {
-          loadProjects();
-        }
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'wallet_transfers' }, () => {
-        if (activeProjectIdRef.current) {
-          refreshProjectState(activeProjectIdRef.current);
-        } else {
-          loadProjects();
-        }
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'funds' }, () => {
-        if (activeProjectIdRef.current) {
-          refreshProjectState(activeProjectIdRef.current);
-        } else {
-          loadProjects();
-        }
+        if (activeProjectIdRef.current) loadTransactions(activeProjectIdRef.current);
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'materials' }, () => {
         if (activeProjectIdRef.current) loadMaterials(activeProjectIdRef.current);
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'material_transactions' }, () => {
         if (activeProjectIdRef.current) {
-          refreshProjectState(activeProjectIdRef.current, { includeMaterials: true });
+          loadMaterialLogs(activeProjectIdRef.current);
+          loadMaterials(activeProjectIdRef.current);
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'daily_reports' }, () => {
         if (activeProjectIdRef.current) loadDailyReports(activeProjectIdRef.current);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications' }, () => {
-        if (activeProjectIdRef.current) loadNotifications(activeProjectIdRef.current);
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'dataku_workers' }, () => {
         loadWorkers();
@@ -801,12 +482,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         loadWorkers();
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'dataku_worker_payments' }, () => {
-        if (activeProjectIdRef.current) {
-          refreshProjectState(activeProjectIdRef.current, { includeWorkers: true });
-        } else {
-          loadWorkers();
-          loadProjects();
-        }
+        loadWorkers();
+        if (activeProjectIdRef.current) loadTransactions(activeProjectIdRef.current);
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'dataku_project_weeks' }, () => {
         loadWorkers();
@@ -816,7 +493,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
         supabase.removeChannel(channel);
     };
-  }, [loadProjects, loadMaterials, loadDailyReports, loadNotifications, loadWorkers, refreshProjectState]);
+  }, [loadProjects, loadTransactions, loadMaterials, loadMaterialLogs, loadDailyReports, loadWorkers]);
 
   const triggerNotification = (message: string, type: 'WARNING' | 'ALERT' | 'INFO') => {
     const newNotif: Notification = {
@@ -833,39 +510,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }));
   };
 
-  const loginUser = (username: string, mandorIdFromAuth?: string, displayNameFromAuth?: string) => {
-    const authUsername = (username || DEFAULT_MANDOR_USERNAME).trim().toUpperCase();
+  const loginUser = (username: string, mandorIdFromAuth?: string) => {
     localStorage.setItem("dataku_auth", "true");
-    localStorage.setItem("dataku_user", authUsername);
-    const preferredUid =
-      authUsername === DEFAULT_MANDOR_USERNAME
-        ? MANDOR_PAUJI_UID
-        : (mandorIdFromAuth && isUuidFormat(mandorIdFromAuth) ? mandorIdFromAuth : '');
-    if (preferredUid && isUuidFormat(preferredUid)) {
-      localStorage.setItem("dataku_mandor_id", preferredUid);
+    localStorage.setItem("dataku_user", username);
+    if (mandorIdFromAuth && isUuidFormat(mandorIdFromAuth)) {
+      localStorage.setItem("dataku_mandor_id", mandorIdFromAuth);
     }
     const storedId = localStorage.getItem("dataku_mandor_id");
     const validMandorId = (storedId && isUuidFormat(storedId))
       ? storedId
-      : preferredUid;
-    const resolvedDisplayName = resolveMandorDisplayName(authUsername, validMandorId, displayNameFromAuth);
-    localStorage.setItem("dataku_display_name", resolvedDisplayName);
-
-    const nextUser: User = {
-      id: validMandorId,
-      username: authUsername,
-      displayName: resolvedDisplayName,
-      name: resolvedDisplayName,
-      photo: 'https://images.unsplash.com/photo-1560250097-0b93528c311a?w=150&auto=format&fit=crop&q=80',
-      phone: '0812-3456-7890',
-      email: 'pauji.mandor@dataku.com'
-    };
-    currentUserRef.current = nextUser;
+      : (mandorIdFromAuth && isUuidFormat(mandorIdFromAuth)) ? mandorIdFromAuth : '';
 
     setState(prev => ({
       ...prev,
-      currentUser: nextUser,
-      projectLoadError: null
+      currentUser: {
+        id: validMandorId,
+        name: username,
+        photo: 'https://images.unsplash.com/photo-1560250097-0b93528c311a?w=150&auto=format&fit=crop&q=80',
+        phone: '0812-3456-7890',
+        email: 'pauji.mandor@dataku.com'
+      }
     }));
     loadProjects();
   };
@@ -873,27 +537,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const logoutUser = () => {
     localStorage.removeItem("dataku_auth");
     localStorage.removeItem("dataku_user");
-    localStorage.removeItem("dataku_display_name");
     localStorage.removeItem("dataku_mandor_id");
     localStorage.removeItem(ACTIVE_PROJECT_KEY);
-    setState(prev => ({ ...prev, currentUser: null, projects: [], projectWallets: [], activeProjectId: null }));
+    setState(prev => ({ ...prev, currentUser: null, projects: [], activeProjectId: null }));
     window.location.reload();
   };
 
   // 1. BUAT PROYEK BARU
   const addProject = async (proj: Omit<Project, 'id' | 'isArchived' | 'isActive'>) => {
     try {
-      const mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
-      const initialBudget = Math.max(0, Number(proj.budget) || 0);
+      const mandorUuid = await getMandorUuid(state.currentUser?.name);
       const created = await projectService.createProject({
         name: proj.name,
         owner_name: proj.owner,
         location: proj.location,
         start_date: proj.startDate,
         target_date: proj.targetDate,
-        budget: initialBudget,
-        budget_amount: initialBudget,
-        wallet_id: proj.walletId || null,
+        budget: Number(proj.budget) || 0,
         description: proj.notes || '',
         status: 'active',
         created_by: mandorUuid
@@ -901,7 +561,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       localStorage.setItem(ACTIVE_PROJECT_KEY, created.id);
       triggerNotification(`Proyek "${created.name}" berhasil dibuat.`, 'INFO');
-      await refreshProjectState(created.id, { walletId: created.wallet_id ?? null });
+      await loadProjects();
     } catch (err: any) {
       console.error('Gagal menambahkan proyek:', err);
       triggerNotification(`Gagal membuat proyek: ${err?.message || 'Terjadi kesalahan sistem'}`, 'ALERT');
@@ -926,57 +586,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const updateProject = async (proj: Project) => {
     try {
-      let mandorUuid = state.currentUser?.id;
-      if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-        mandorUuid = (await getMandorUuid(state.currentUser?.username || state.currentUser?.name)) || MANDOR_PAUJI_UID;
-      }
-      const effectiveUserId = (mandorUuid && isUuidFormat(mandorUuid)) ? mandorUuid : MANDOR_PAUJI_UID;
-      const normalizedBudget = Math.max(0, Number(proj.budget) || 0);
-      const updated = await projectService.updateProject(proj.id, {
+      await projectService.updateProject(proj.id, {
         name: proj.name,
         owner_name: proj.owner,
         location: proj.location,
         start_date: proj.startDate,
         target_date: proj.targetDate,
-        budget: normalizedBudget,
-        budget_amount: normalizedBudget,
-        wallet_id: proj.walletId && isUuidFormat(proj.walletId) ? proj.walletId : undefined,
-        user_id: effectiveUserId,
+        budget: proj.budget,
         description: proj.notes,
         status: proj.isArchived ? 'archived' : 'active'
       });
 
-      const syncedWalletId = updated.wallet_id ?? proj.walletId ?? null;
-
-      setState(prev => ({
-        ...prev,
-        projects: prev.projects.map(p =>
-          p.id === proj.id
-            ? {
-                ...p,
-                name: updated.name || proj.name,
-                owner: updated.owner_name || proj.owner,
-                location: updated.location || proj.location,
-                startDate: updated.start_date || proj.startDate,
-                targetDate: updated.target_date || proj.targetDate,
-                budget: normalizedBudget,
-                notes: updated.description ?? proj.notes,
-                walletId: syncedWalletId
-              }
-            : p
-        )
-      }));
-
-      if (state.activeProjectId === proj.id) {
-        await refreshProjectState(proj.id, { walletId: syncedWalletId });
-      } else {
-        await Promise.all([
-          loadProjects(),
-          state.activeProjectId ? loadTransactions(state.activeProjectId) : Promise.resolve()
-        ]);
-      }
-
-      triggerNotification(`Proyek "${updated.name || proj.name}" berhasil diperbarui di database.`, 'INFO');
+      triggerNotification(`Proyek "${proj.name}" berhasil diperbarui.`, 'INFO');
+      await loadProjects();
     } catch (err: any) {
       console.error('Gagal memperbarui proyek:', err);
       triggerNotification(`Gagal memperbarui proyek: ${err?.message || 'Terjadi kesalahan sistem'}`, 'ALERT');
@@ -1008,69 +630,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }) => {
     if (!state.activeProjectId) {
       triggerNotification('Pilih proyek terlebih dahulu.', 'WARNING');
-      throw new Error('Pilih proyek terlebih dahulu.');
+      return;
     }
-    const normalizedAmount = Number(tx.amount);
-    if (!Number.isFinite(normalizedAmount) || normalizedAmount <= 0) {
-      triggerNotification('Nominal Dana Masuk harus lebih besar dari 0.', 'WARNING');
-      throw new Error('Nominal Dana Masuk harus lebih besar dari 0.');
-    }
-
     const activeProjId = state.activeProjectId;
     let mandorUuid = state.currentUser?.id;
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-      mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
+      mandorUuid = await getMandorUuid(state.currentUser?.name);
     }
 
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
       console.error('[DATAKU - addDanaMasuk] ID Mandor tidak valid atau kosong. Mohon coba login kembali.');
       triggerNotification('Gagal mencatat Dana Masuk: ID Mandor tidak valid.', 'ALERT');
-      throw new Error('ID Mandor tidak valid.');
+      return;
     }
 
     if (!activeProjId || !isUuidFormat(activeProjId)) {
       console.error('[DATAKU - addDanaMasuk] ID Proyek aktif tidak valid.');
       triggerNotification('Gagal mencatat Dana Masuk: ID Proyek tidak valid.', 'ALERT');
-      throw new Error('ID Proyek tidak valid.');
+      return;
     }
-
-    const lockKey = `dana_masuk:${activeProjId}`;
-    if (inFlightActionsRef.current.has(lockKey)) return;
-    inFlightActionsRef.current.add(lockKey);
 
     try {
       if (isSupabaseConfigured) {
-        const activeProj = state.projects.find(p => p.id === activeProjId);
-        const dbPwWalletId = state.projectWallets?.find(pw => pw.project_id === activeProjId && isUuidFormat(pw.wallet_id))?.wallet_id || null;
-        const preferredWalletId = dbPwWalletId || activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
-        const resolvedWalletId = await transactionService.resolveProjectWalletId(activeProjId, preferredWalletId);
-        const { datePart, timePart } = extractDateAndTime(tx.date);
-
-        const savedTx = await transactionService.createTransaction({
+        await transactionService.createTransaction({
           project_id: activeProjId,
-          wallet_id: resolvedWalletId,
-          user_id: mandorUuid,
-          transaction_type: 'income',
+          type: 'income',
           category: tx.category || 'Dana Masuk',
-          amount: normalizedAmount,
+          amount: Number(tx.amount) || 0,
           recipient: tx.sourceOrRecipient || 'Pemilik Proyek',
           description: tx.notes || '',
-          transaction_date: datePart,
-          transaction_time: timePart,
+          transaction_date: tx.date || new Date().toISOString(),
           created_by: mandorUuid
         });
-
-        if (!savedTx?.id) {
-          throw new Error('Transaksi Dana Masuk tidak tersimpan di database.');
-        }
 
         try {
           await fundService.createFund({
             project_id: activeProjId,
-            amount: normalizedAmount,
+            amount: Number(tx.amount) || 0,
             source: tx.sourceOrRecipient || 'Pemilik Proyek',
             payment_method: tx.paymentMethod || 'Kas Tunai',
-            transaction_date: datePart,
+            transaction_date: tx.date || new Date().toISOString(),
             description: tx.notes || '',
             created_by: mandorUuid
           });
@@ -1078,7 +677,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           console.warn('Optional fund record insert notice:', fErr);
         }
 
-        await refreshProjectState(activeProjId, { walletId: resolvedWalletId });
+        await loadTransactions(activeProjId);
       } else {
         const newTx: Transaction = {
           id: `TX-${Date.now().toString().slice(-5)}`,
@@ -1092,13 +691,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }));
       }
 
-      triggerNotification(`Dana Masuk sebesar Rp ${normalizedAmount.toLocaleString('id-ID')} berhasil disimpan ke database.`, 'INFO');
+      triggerNotification(`Dana Masuk sebesar Rp ${tx.amount.toLocaleString('id-ID')} berhasil disimpan ke database.`, 'INFO');
     } catch (err: any) {
       console.error(`[DATAKU ERROR] Gagal menambah Dana Masuk (Fitur: Akses Cepat - Dana Masuk, Tabel: transactions/funds, ProjectID: ${activeProjId}, MandorID: ${mandorUuid}, Operasi: createTransaction/createFund)`, err);
       triggerNotification(`Gagal mencatat Dana Masuk: ${err.message || 'Error'}`, 'ALERT');
       throw err;
-    } finally {
-      inFlightActionsRef.current.delete(lockKey);
     }
   };
 
@@ -1114,63 +711,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }) => {
     if (!state.activeProjectId) {
       triggerNotification('Pilih proyek terlebih dahulu.', 'WARNING');
-      throw new Error('Pilih proyek terlebih dahulu.');
+      return;
     }
-    const normalizedAmount = Number(tx.amount);
-    if (!Number.isFinite(normalizedAmount) || normalizedAmount <= 0) {
-      triggerNotification('Nominal Pengeluaran harus lebih besar dari 0.', 'WARNING');
-      throw new Error('Nominal Pengeluaran harus lebih besar dari 0.');
-    }
-
     const activeProjId = state.activeProjectId;
     let mandorUuid = state.currentUser?.id;
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-      mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
+      mandorUuid = await getMandorUuid(state.currentUser?.name);
     }
 
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
       console.error('[DATAKU - addPengeluaran] ID Mandor tidak valid atau kosong. Mohon coba login kembali.');
       triggerNotification('Gagal mencatat Pengeluaran: ID Mandor tidak valid.', 'ALERT');
-      throw new Error('ID Mandor tidak valid.');
+      return;
     }
 
     if (!activeProjId || !isUuidFormat(activeProjId)) {
       console.error('[DATAKU - addPengeluaran] ID Proyek aktif tidak valid.');
       triggerNotification('Gagal mencatat Pengeluaran: ID Proyek tidak valid.', 'ALERT');
-      throw new Error('ID Proyek tidak valid.');
+      return;
     }
-
-    const lockKey = `pengeluaran:${activeProjId}`;
-    if (inFlightActionsRef.current.has(lockKey)) return;
-    inFlightActionsRef.current.add(lockKey);
 
     try {
       if (isSupabaseConfigured) {
-        const activeProj = state.projects.find(p => p.id === activeProjId);
-        const dbPwWalletId = state.projectWallets?.find(pw => pw.project_id === activeProjId && isUuidFormat(pw.wallet_id))?.wallet_id || null;
-        const preferredWalletId = dbPwWalletId || activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
-        const resolvedWalletId = await transactionService.resolveProjectWalletId(activeProjId, preferredWalletId);
-        const { datePart, timePart } = extractDateAndTime(tx.date);
-
-        const savedTx = await transactionService.createTransaction({
+        await transactionService.createTransaction({
           project_id: activeProjId,
-          wallet_id: resolvedWalletId,
-          user_id: mandorUuid,
-          transaction_type: 'expense',
+          type: 'expense',
           category: tx.category || 'Pengeluaran',
-          amount: normalizedAmount,
+          amount: Number(tx.amount) || 0,
           recipient: tx.sourceOrRecipient || 'Penerima',
           description: tx.notes || '',
-          transaction_date: datePart,
-          transaction_time: timePart,
+          transaction_date: tx.date || new Date().toISOString(),
           created_by: mandorUuid
         });
 
-        if (!savedTx?.id) {
-          throw new Error('Transaksi Pengeluaran tidak tersimpan di database.');
-        }
-
-        await refreshProjectState(activeProjId, { walletId: resolvedWalletId });
+        await loadTransactions(activeProjId);
       } else {
         const newTx: Transaction = {
           id: `TX-${Date.now().toString().slice(-5)}`,
@@ -1184,13 +758,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }));
       }
 
-      triggerNotification(`Pengeluaran sebesar Rp ${normalizedAmount.toLocaleString('id-ID')} berhasil disimpan ke database.`, 'INFO');
+      triggerNotification(`Pengeluaran sebesar Rp ${tx.amount.toLocaleString('id-ID')} berhasil disimpan ke database.`, 'INFO');
     } catch (err: any) {
       console.error(`[DATAKU ERROR] Gagal menambah Pengeluaran (Fitur: Akses Cepat - Pengeluaran, Tabel: transactions, ProjectID: ${activeProjId}, MandorID: ${mandorUuid}, Operasi: createTransaction)`, err);
       triggerNotification(`Gagal mencatat Pengeluaran: ${err.message || 'Error'}`, 'ALERT');
       throw err;
-    } finally {
-      inFlightActionsRef.current.delete(lockKey);
     }
   };
 
@@ -1209,40 +781,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }) => {
     if (!state.activeProjectId) {
       triggerNotification('Pilih proyek terlebih dahulu.', 'WARNING');
-      throw new Error('Pilih proyek terlebih dahulu.');
+      return;
     }
     const activeProjId = state.activeProjectId;
     let mandorUuid = state.currentUser?.id;
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-      mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
+      mandorUuid = await getMandorUuid(state.currentUser?.name);
     }
 
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
       console.error('[DATAKU - addBarangMasuk] ID Mandor tidak valid atau kosong. Mohon coba login kembali.');
       triggerNotification('Gagal mencatat Barang Masuk: ID Mandor tidak valid.', 'ALERT');
-      throw new Error('ID Mandor tidak valid.');
+      return;
     }
 
     if (!activeProjId || !isUuidFormat(activeProjId)) {
       console.error('[DATAKU - addBarangMasuk] ID Proyek aktif tidak valid.');
       triggerNotification('Gagal mencatat Barang Masuk: ID Proyek tidak valid.', 'ALERT');
-      throw new Error('ID Proyek tidak valid.');
+      return;
     }
 
-    const lockKey = `barang_masuk:${activeProjId}`;
-    if (inFlightActionsRef.current.has(lockKey)) return;
-    inFlightActionsRef.current.add(lockKey);
-
     try {
-      let resolvedWalletId: string | null = null;
       if (isSupabaseConfigured) {
-        const activeProj = state.projects.find(p => p.id === activeProjId);
-        const dbPwWalletId = state.projectWallets?.find(pw => pw.project_id === activeProjId && isUuidFormat(pw.wallet_id))?.wallet_id || null;
-        const preferredWalletId = dbPwWalletId || activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
-        resolvedWalletId = await transactionService.resolveProjectWalletId(activeProjId, preferredWalletId);
-        const { datePart, timePart } = extractDateAndTime(log.date);
-        const txTimestamp = `${datePart}T${timePart}+07:00`;
-
         const existingMaterials = await materialService.getMaterials(activeProjId);
         let material = existingMaterials.find(m => m.name.trim().toLowerCase() === log.name.trim().toLowerCase());
 
@@ -1261,69 +821,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           await materialService.updateMaterialStock(material.id, newStock);
         }
 
-        const beforeInsertIso = new Date(Date.now() - 5000).toISOString();
-
-        const createdMatLog = await materialService.createMaterialTransaction({
+        await materialService.createMaterialTransaction({
           project_id: activeProjId,
           material_id: material.id,
-          wallet_id: resolvedWalletId,
-          user_id: mandorUuid,
           type: 'in',
           quantity: Number(log.amount) || 0,
           unit_price: Number(log.pricePerUnit) || 0,
           supplier: log.supplier || '',
           purpose: log.notes || '',
-          transaction_date: datePart,
-          transaction_time: timePart,
+          transaction_date: log.date || new Date().toISOString(),
           description: log.notes || '',
           created_by: mandorUuid
         });
 
         if (log.payWithProjectFunds && log.amount > 0 && log.pricePerUnit > 0) {
-          const totalCost = Number(log.amount) * Number(log.pricePerUnit);
-          const recipientName = log.supplier || 'Toko Material';
-
-          // Cegah transaksi ganda jika trigger DB sudah membuat pengeluaran pembelian barang
-          const existingByRef = await transactionService.findTransactionByReference(
-            activeProjId,
-            createdMatLog.id,
-            resolvedWalletId,
-            mandorUuid
-          );
-          const existingByTrigger = existingByRef
-            ? existingByRef
-            : await transactionService.findRecentMaterialTransaction(
-                activeProjId,
-                recipientName,
-                totalCost,
-                txTimestamp,
-                beforeInsertIso,
-                resolvedWalletId,
-                mandorUuid
-              );
-
-          if (!existingByTrigger) {
-            const savedTx = await transactionService.createTransaction({
-              project_id: activeProjId,
-              wallet_id: resolvedWalletId,
-              user_id: mandorUuid,
-              transaction_type: 'expense',
-              category: 'Material',
-              amount: totalCost,
-              recipient: recipientName,
-              description: `Pembelian ${log.amount} ${log.unit} ${log.name}`,
-              transaction_date: datePart,
-              transaction_time: timePart,
-              reference_id: createdMatLog.id,
-              created_by: mandorUuid
-            });
-            if (!savedTx?.id) {
-              throw new Error('Transaksi pembelian material tidak tersimpan di database.');
-            }
-          }
+          await transactionService.createTransaction({
+            project_id: activeProjId,
+            type: 'expense',
+            category: 'Material',
+            amount: Number(log.amount) * Number(log.pricePerUnit),
+            recipient: log.supplier || 'Toko Material',
+            description: `Pembelian ${log.amount} ${log.unit} ${log.name}`,
+            transaction_date: log.date || new Date().toISOString(),
+            created_by: mandorUuid
+          });
         }
 
-        await refreshProjectState(activeProjId, { includeMaterials: true, walletId: resolvedWalletId });
+        await Promise.all([
+          loadMaterials(activeProjId),
+          loadMaterialLogs(activeProjId),
+          loadTransactions(activeProjId)
+        ]);
       }
 
       triggerNotification(`Barang Masuk: ${log.amount} ${log.unit} ${log.name} berhasil disimpan ke database.`, 'INFO');
@@ -1331,8 +859,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       console.error(`[DATAKU ERROR] Gagal mencatat Barang Masuk (Fitur: Akses Cepat - Barang Masuk, Tabel: materials/material_transactions/transactions, ProjectID: ${activeProjId}, MandorID: ${mandorUuid}, Operasi: createMaterial/createMaterialTransaction)`, err);
       triggerNotification(`Gagal mencatat Barang Masuk: ${err.message || 'Error'}`, 'ALERT');
       throw err;
-    } finally {
-      inFlightActionsRef.current.delete(lockKey);
     }
   };
 
@@ -1348,36 +874,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }) => {
     if (!state.activeProjectId) {
       triggerNotification('Pilih proyek terlebih dahulu.', 'WARNING');
-      throw new Error('Pilih proyek terlebih dahulu.');
+      return;
     }
     const activeProjId = state.activeProjectId;
     let mandorUuid = state.currentUser?.id;
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-      mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
+      mandorUuid = await getMandorUuid(state.currentUser?.name);
     }
 
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
       console.error('[DATAKU - addBarangKeluar] ID Mandor tidak valid atau kosong. Mohon coba login kembali.');
       triggerNotification('Gagal mencatat Barang Keluar: ID Mandor tidak valid.', 'ALERT');
-      throw new Error('ID Mandor tidak valid.');
+      return;
     }
 
     if (!activeProjId || !isUuidFormat(activeProjId)) {
       console.error('[DATAKU - addBarangKeluar] ID Proyek aktif tidak valid.');
       triggerNotification('Gagal mencatat Barang Keluar: ID Proyek tidak valid.', 'ALERT');
-      throw new Error('ID Proyek tidak valid.');
+      return;
     }
-
-    const lockKey = `barang_keluar:${activeProjId}`;
-    if (inFlightActionsRef.current.has(lockKey)) return;
-    inFlightActionsRef.current.add(lockKey);
 
     try {
       if (isSupabaseConfigured) {
-        const activeProj = state.projects.find(p => p.id === activeProjId);
-        const dbPwWalletId = state.projectWallets?.find(pw => pw.project_id === activeProjId && isUuidFormat(pw.wallet_id))?.wallet_id || null;
-        const preferredWalletId = dbPwWalletId || activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
-        const resolvedWalletId = await transactionService.resolveProjectWalletId(activeProjId, preferredWalletId);
         const existingMaterials = await materialService.getMaterials(activeProjId);
         const material = existingMaterials.find(m => m.id === log.materialId);
 
@@ -1385,25 +903,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           throw new Error('Material tidak ditemukan di database.');
         }
 
-        const { datePart, timePart } = extractDateAndTime(log.date);
         const newStock = Math.max(0, Number(material.stock || 0) - Number(log.amount || 0));
         await materialService.updateMaterialStock(material.id, newStock);
 
         await materialService.createMaterialTransaction({
           project_id: activeProjId,
           material_id: material.id,
-          wallet_id: resolvedWalletId,
-          user_id: mandorUuid,
           type: 'out',
           quantity: Number(log.amount) || 0,
           purpose: log.purposeOrWork || '',
-          transaction_date: datePart,
-          transaction_time: timePart,
+          transaction_date: log.date || new Date().toISOString(),
           description: `Penggunaan oleh ${log.usedBy || 'Tukang'}: ${log.notes || ''}`.trim(),
           created_by: mandorUuid
         });
 
-        await refreshProjectState(activeProjId, { includeMaterials: true, walletId: resolvedWalletId });
+        await Promise.all([
+          loadMaterials(activeProjId),
+          loadMaterialLogs(activeProjId)
+        ]);
       }
 
       triggerNotification('Barang Keluar berhasil dicatat ke database.', 'INFO');
@@ -1411,8 +928,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       console.error(`[DATAKU ERROR] Gagal mencatat Barang Keluar (Fitur: Akses Cepat - Barang Keluar, Tabel: materials/material_transactions, ProjectID: ${activeProjId}, MandorID: ${mandorUuid}, Operasi: updateMaterialStock/createMaterialTransaction)`, err);
       triggerNotification(`Gagal mencatat Barang Keluar: ${err.message || 'Error'}`, 'ALERT');
       throw err;
-    } finally {
-      inFlightActionsRef.current.delete(lockKey);
     }
   };
 
@@ -1428,36 +943,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }) => {
     if (!state.activeProjectId) {
       triggerNotification('Pilih proyek terlebih dahulu.', 'WARNING');
-      throw new Error('Pilih proyek terlebih dahulu.');
+      return;
     }
     const activeProjId = state.activeProjectId;
     let mandorUuid = state.currentUser?.id;
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-      mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
+      mandorUuid = await getMandorUuid(state.currentUser?.name);
     }
 
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
       console.error('[DATAKU - addBarangTerpakai] ID Mandor tidak valid atau kosong. Mohon coba login kembali.');
       triggerNotification('Gagal mencatat Barang Terpakai: ID Mandor tidak valid.', 'ALERT');
-      throw new Error('ID Mandor tidak valid.');
+      return;
     }
 
     if (!activeProjId || !isUuidFormat(activeProjId)) {
       console.error('[DATAKU - addBarangTerpakai] ID Proyek aktif tidak valid.');
       triggerNotification('Gagal mencatat Barang Terpakai: ID Proyek tidak valid.', 'ALERT');
-      throw new Error('ID Proyek tidak valid.');
+      return;
     }
-
-    const lockKey = `barang_terpakai:${activeProjId}`;
-    if (inFlightActionsRef.current.has(lockKey)) return;
-    inFlightActionsRef.current.add(lockKey);
 
     try {
       if (isSupabaseConfigured) {
-        const activeProj = state.projects.find(p => p.id === activeProjId);
-        const dbPwWalletId = state.projectWallets?.find(pw => pw.project_id === activeProjId && isUuidFormat(pw.wallet_id))?.wallet_id || null;
-        const preferredWalletId = dbPwWalletId || activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
-        const resolvedWalletId = await transactionService.resolveProjectWalletId(activeProjId, preferredWalletId);
         const existingMaterials = await materialService.getMaterials(activeProjId);
         const material = existingMaterials.find(m => m.id === log.materialId);
 
@@ -1465,25 +972,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           throw new Error('Material tidak ditemukan di database.');
         }
 
-        const { datePart, timePart } = extractDateAndTime(log.date);
         const newStock = Math.max(0, Number(material.stock || 0) - Number(log.amount || 0));
         await materialService.updateMaterialStock(material.id, newStock);
 
         await materialService.createMaterialTransaction({
           project_id: activeProjId,
           material_id: material.id,
-          wallet_id: resolvedWalletId,
-          user_id: mandorUuid,
           type: 'used',
           quantity: Number(log.amount) || 0,
           purpose: log.purposeOrWork || '',
-          transaction_date: datePart,
-          transaction_time: timePart,
+          transaction_date: log.date || new Date().toISOString(),
           description: `Pemakaian di ${log.location || 'Lokasi'}: ${log.notes || ''}`.trim(),
           created_by: mandorUuid
         });
 
-        await refreshProjectState(activeProjId, { includeMaterials: true, walletId: resolvedWalletId });
+        await Promise.all([
+          loadMaterials(activeProjId),
+          loadMaterialLogs(activeProjId)
+        ]);
       }
 
       triggerNotification('Barang Terpakai berhasil dicatat ke database.', 'INFO');
@@ -1491,8 +997,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       console.error(`[DATAKU ERROR] Gagal mencatat Barang Terpakai (Fitur: Akses Cepat - Barang Terpakai, Tabel: materials/material_transactions, ProjectID: ${activeProjId}, MandorID: ${mandorUuid}, Operasi: updateMaterialStock/createMaterialTransaction)`, err);
       triggerNotification(`Gagal mencatat Barang Terpakai: ${err.message || 'Error'}`, 'ALERT');
       throw err;
-    } finally {
-      inFlightActionsRef.current.delete(lockKey);
     }
   };
 
@@ -1500,58 +1004,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const payWorker = async (workerId: string, amountPaid: number, method: string, dateStr?: string) => {
     if (!state.activeProjectId) {
       triggerNotification('Pilih proyek terlebih dahulu.', 'WARNING');
-      throw new Error('Pilih proyek terlebih dahulu.');
+      return;
     }
-    const normalizedAmount = Number(amountPaid);
-    if (!Number.isFinite(normalizedAmount) || normalizedAmount <= 0) {
-      triggerNotification('Nominal pembayaran upah harus lebih besar dari 0.', 'WARNING');
-      throw new Error('Nominal pembayaran upah harus lebih besar dari 0.');
-    }
-
     const activeProjId = state.activeProjectId;
     const worker = state.workers.find(w => w.id === workerId);
-    if (!worker) {
-      triggerNotification('Data tukang tidak ditemukan.', 'ALERT');
-      throw new Error('Data tukang tidak ditemukan.');
-    }
+    if (!worker) return;
 
     let mandorUuid = state.currentUser?.id;
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-      mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
+      mandorUuid = await getMandorUuid(state.currentUser?.name);
     }
 
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
       console.error('[DATAKU - payWorker] ID Mandor tidak valid atau kosong. Mohon coba login kembali.');
       triggerNotification('Gagal mencatat Bayar Upah: ID Mandor tidak valid.', 'ALERT');
-      throw new Error('ID Mandor tidak valid.');
+      return;
     }
 
     if (!activeProjId || !isUuidFormat(activeProjId)) {
       console.error('[DATAKU - payWorker] ID Proyek aktif tidak valid.');
       triggerNotification('Gagal mencatat Bayar Upah: ID Proyek tidak valid.', 'ALERT');
-      throw new Error('ID Proyek tidak valid.');
+      return;
     }
 
     let newStatus: 'BELUM_DIBAYAR' | 'SEBAGIAN' | 'LUNAS' = worker.status;
-    if (normalizedAmount >= worker.totalWages) {
+    if (amountPaid >= worker.totalWages) {
       newStatus = 'LUNAS';
-    } else if (normalizedAmount > 0) {
+    } else if (amountPaid > 0) {
       newStatus = 'SEBAGIAN';
     }
 
-    const lockKey = `${activeProjId}:${workerId}`;
-    if (payingWorkersRef.current.has(lockKey)) {
-      return;
-    }
-    payingWorkersRef.current.add(lockKey);
-
     try {
       if (isSupabaseConfigured) {
-        const activeProj = state.projects.find(p => p.id === activeProjId);
-        const dbPwWalletId = state.projectWallets?.find(pw => pw.project_id === activeProjId && isUuidFormat(pw.wallet_id))?.wallet_id || null;
-        const preferredWalletId = dbPwWalletId || activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
-        const resolvedWalletId = await transactionService.resolveProjectWalletId(activeProjId, preferredWalletId);
-
         const weeks = await projectWeekService.ensureProjectWeeks(activeProjId);
         const targetWeekNum = worker.weekNumber || 2;
         let matchedWeek = weeks.find(w => w.week_number === targetWeekNum);
@@ -1563,19 +1047,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         const weekId = matchedWeek.id;
-        const { datePart, timePart } = extractDateAndTime(dateStr);
-        const paymentTimestamp = `${datePart}T${timePart}+07:00`;
-        const beforeInsertIso = new Date(Date.now() - 5000).toISOString();
 
-        const createdPayment = await workerService.createWorkerPayment({
+        await workerService.createWorkerPayment({
           project_id: activeProjId,
-          wallet_id: resolvedWalletId,
-          user_id: mandorUuid,
           week_id: weekId,
           week_worker_id: worker.id,
           worker_id: worker.masterWorkerId || worker.id,
-          amount: normalizedAmount,
-          payment_date: paymentTimestamp,
+          amount: Number(amountPaid) || 0,
+          payment_date: dateStr || new Date().toISOString(), // Modified for exact time
           payment_method: method || 'Kas Tunai',
           notes: `Pembayaran Upah untuk ${worker.name} (${worker.position})`
         });
@@ -1584,46 +1063,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           payment_status: newStatus
         });
 
-        // Cegah transaksi ganda: cek apakah trigger DB atau retry sudah membuat row di transactions
-        const existingByRef = await transactionService.findTransactionByReference(
-          activeProjId,
-          createdPayment.id,
-          resolvedWalletId,
-          mandorUuid
-        );
-        const existingByTrigger = existingByRef
-          ? existingByRef
-          : await transactionService.findRecentWageTransaction(
-              activeProjId,
-              worker.name,
-              normalizedAmount,
-              paymentTimestamp,
-              beforeInsertIso,
-              resolvedWalletId,
-              mandorUuid
-            );
+        await transactionService.createTransaction({
+          project_id: activeProjId,
+          type: 'expense',
+          category: 'Upah Tukang',
+          amount: Number(amountPaid) || 0,
+          recipient: worker.name,
+          description: `Pembayaran Upah untuk ${worker.name} (${worker.position})`,
+          transaction_date: dateStr || new Date().toISOString(), // Modified for exact time
+          created_by: mandorUuid
+        });
 
-        if (!existingByTrigger) {
-          const savedTx = await transactionService.createTransaction({
-            project_id: activeProjId,
-            wallet_id: resolvedWalletId,
-            user_id: mandorUuid,
-            transaction_type: 'expense',
-            category: 'Upah Tukang',
-            amount: normalizedAmount,
-            recipient: worker.name,
-            description: `Pembayaran Upah untuk ${worker.name} (${worker.position})`,
-            transaction_date: datePart,
-            transaction_time: timePart,
-            reference_id: createdPayment.id,
-            created_by: mandorUuid
-          });
-          if (!savedTx?.id) {
-            throw new Error('Transaksi pembayaran upah tidak tersimpan di database.');
-          }
-        }
-
-        await refreshProjectState(activeProjId, { includeWorkers: true, walletId: resolvedWalletId });
+        await Promise.all([
+          loadWorkers(),
+          loadTransactions(activeProjId)
+        ]);
       } else {
         setState(prev => ({
           ...prev,
@@ -1636,8 +1090,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       console.error(`[DATAKU ERROR] Gagal mencatat pembayaran (Fitur: Akses Cepat - Bayar Upah, Tabel: worker_payments/transactions, ProjectID: ${activeProjId}, MandorID: ${mandorUuid}, Operasi: createWorkerPayment/updateWeekWorker/createTransaction)`, err);
       triggerNotification(`Gagal mencatat pembayaran: ${err.message || 'Error'}`, 'ALERT');
       throw err;
-    } finally {
-      payingWorkersRef.current.delete(lockKey);
     }
   };
 
@@ -1664,7 +1116,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
     const activeProjId = state.activeProjectId;
-    const mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
+    const mandorUuid = await getMandorUuid(state.currentUser?.name);
 
     try {
       if (isSupabaseConfigured) {
@@ -1742,7 +1194,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const activeProjId = state.activeProjectId;
     let mandorUuid = state.currentUser?.id;
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-      mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
+      mandorUuid = await getMandorUuid(state.currentUser?.name);
     }
 
     if (!mandorUuid || !isUuidFormat(mandorUuid)) {
@@ -1786,26 +1238,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const deleteTransaction = async (id: string) => {
     try {
       if (isSupabaseConfigured) {
-        const activeProjId = state.activeProjectId;
-        let mandorUuid = state.currentUser?.id;
-        if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-          mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
-        }
-        const activeProj = activeProjId ? state.projects.find(p => p.id === activeProjId) : null;
-        const dbPwWalletId = activeProjId ? (state.projectWallets?.find(pw => pw.project_id === activeProjId && isUuidFormat(pw.wallet_id))?.wallet_id || null) : null;
-        const preferredWalletId = dbPwWalletId || activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
-        const resolvedWalletId = activeProjId
-          ? await transactionService.resolveProjectWalletId(activeProjId, preferredWalletId)
-          : preferredWalletId;
-
-        await transactionService.deleteTransaction(id, {
-          project_id: activeProjId,
-          wallet_id: resolvedWalletId,
-          user_id: mandorUuid || null
-        });
-        if (activeProjId) {
+        const { error } = await supabase.from('transactions').delete().eq('id', id);
+        if (error) throw error;
+        if (state.activeProjectId) {
           // Normalisasi display_order transaksi yang tersisa
-          const remainingData = await transactionService.getTransactions(activeProjId, resolvedWalletId);
+          const remainingData = await transactionService.getTransactions(state.activeProjectId);
           const updates = remainingData.map((t, idx) => ({
             id: t.id,
             display_order: idx + 1
@@ -1813,9 +1250,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (updates.length > 0) {
             await transactionService.updateTransactionsOrder(updates);
           }
-          await refreshProjectState(activeProjId, { walletId: resolvedWalletId });
-        } else {
-          await loadProjects();
+          await loadTransactions(state.activeProjectId);
         }
       } else {
         setState(prev => {
@@ -1859,8 +1294,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await transactionService.updateTransactionsOrder(payload);
         // Silent reload to ensure server-side consistency
         if (state.activeProjectId) {
-          const activeProj = state.projects.find(p => p.id === state.activeProjectId);
-          await loadTransactions(state.activeProjectId, activeProj?.walletId ?? null);
+          await loadTransactions(state.activeProjectId);
         }
       } catch (err) {
         console.error('Failed to save manual drag display order:', err);
@@ -1874,42 +1308,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         throw new Error('Transaction ID tidak valid.');
       }
       if (isSupabaseConfigured) {
-        const activeProjId = state.activeProjectId;
-        let mandorUuid = state.currentUser?.id;
-        if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-          mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
-        }
-        const activeProj = activeProjId ? state.projects.find(p => p.id === activeProjId) : null;
-        const dbPwWalletId = activeProjId ? (state.projectWallets?.find(pw => pw.project_id === activeProjId && isUuidFormat(pw.wallet_id))?.wallet_id || null) : null;
-        const preferredWalletId = tx.walletId || dbPwWalletId || activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
-        const resolvedWalletId = activeProjId
-          ? await transactionService.resolveProjectWalletId(activeProjId, preferredWalletId)
-          : preferredWalletId;
-
         let dbType: string | undefined = undefined;
         if (tx.type === 'DANA_MASUK') dbType = 'income';
         else if (tx.type === 'PENGELUARAN') dbType = 'expense';
         else if (tx.type === 'UPAH_TUKANG') dbType = 'expense';
 
         await transactionService.updateTransaction(tx.id, {
-          project_id: activeProjId,
-          wallet_id: resolvedWalletId,
-          user_id: mandorUuid || null,
-          created_by: mandorUuid || null,
           category: tx.category,
           amount: tx.amount !== undefined ? Number(tx.amount) : undefined,
           recipient: tx.sourceOrRecipient,
           description: tx.notes,
           transaction_date: tx.date,
-          transaction_time: tx.transactionTime,
-          transaction_type: dbType,
-          preserveTime: true
+          transaction_type: dbType
         });
 
-        if (activeProjId) {
-          await refreshProjectState(activeProjId, { walletId: resolvedWalletId });
-        } else {
-          await loadProjects();
+        if (state.activeProjectId) {
+          await loadTransactions(state.activeProjectId);
         }
       } else {
         setState(prev => ({
@@ -1936,17 +1350,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       if (isSupabaseConfigured) {
-        const activeProjId = state.activeProjectId || existingLog.projectId;
-        let mandorUuid = state.currentUser?.id;
-        if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-          mandorUuid = await getMandorUuid(state.currentUser?.username || state.currentUser?.name);
-        }
-        const activeProj = activeProjId ? state.projects.find(p => p.id === activeProjId) : null;
-        const preferredWalletId = activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
-        const resolvedWalletId = activeProjId
-          ? await transactionService.resolveProjectWalletId(activeProjId, preferredWalletId)
-          : preferredWalletId;
-
         const materialId = log.materialId || existingLog.materialId;
         const oldQty = existingLog.amount;
         const newQty = log.amount !== undefined ? Number(log.amount) : oldQty;
@@ -1973,8 +1376,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         else if (logType === 'TERPAKAI') dbTxType = 'used';
 
         await materialService.updateMaterialTransaction(log.id, {
-          wallet_id: resolvedWalletId,
-          user_id: mandorUuid || null,
           quantity: newQty,
           unit_price: log.pricePerUnit !== undefined ? Number(log.pricePerUnit) : existingLog.pricePerUnit,
           supplier: log.supplier !== undefined ? log.supplier : existingLog.supplier,
@@ -1984,8 +1385,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           transaction_type: dbTxType
         });
 
-        if (activeProjId) {
-          await refreshProjectState(activeProjId, { includeMaterials: true, walletId: resolvedWalletId });
+        if (state.activeProjectId) {
+          await Promise.all([
+            loadMaterials(state.activeProjectId),
+            loadMaterialLogs(state.activeProjectId),
+            loadTransactions(state.activeProjectId)
+          ]);
         }
       }
       triggerNotification('Log material berhasil diperbarui.', 'INFO');
@@ -2004,13 +1409,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const existingLog = state.materialLogs.find(l => l.id === id);
 
       if (isSupabaseConfigured) {
-        const activeProjId = state.activeProjectId || existingLog?.projectId || null;
-        const activeProj = activeProjId ? state.projects.find(p => p.id === activeProjId) : null;
-        const preferredWalletId = activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
-        const resolvedWalletId = activeProjId
-          ? await transactionService.resolveProjectWalletId(activeProjId, preferredWalletId)
-          : preferredWalletId;
-
         if (existingLog) {
           const existingMaterial = state.materials.find(m => m.id === existingLog.materialId);
           if (existingMaterial) {
@@ -2027,8 +1425,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         await materialService.deleteMaterialTransaction(id);
 
-        if (activeProjId) {
-          await refreshProjectState(activeProjId, { includeMaterials: true, walletId: resolvedWalletId });
+        if (state.activeProjectId) {
+          await Promise.all([
+            loadMaterials(state.activeProjectId),
+            loadMaterialLogs(state.activeProjectId)
+          ]);
         }
       } else {
         setState(prev => ({
@@ -2081,12 +1482,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       currentUser: initialCurrentUser,
       projects: [],
       activeProjectId: null,
-      projectLoadError: null,
       transactions: [],
-      walletTransfers: [],
-      wallets: [],
-      projectWallets: [],
-      cashSummary: null,
       materials: [],
       materialLogs: [],
       workers: [],
@@ -2133,10 +1529,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await workerService.updateWeekWorker(updatedWorker.id, weekWorkerPayload);
 
         const existingPayments = await workerService.getWorkerPayments(updatedWorker.projectId);
-        const matchedPayment = existingPayments.find(p =>
-          p.week_worker_id
-            ? p.week_worker_id === updatedWorker.id
-            : Boolean(updatedWorker.masterWorkerId && p.worker_id === updatedWorker.masterWorkerId && p.project_id === updatedWorker.projectId)
+        const matchedPayment = existingPayments.find(
+          p => p.week_worker_id === updatedWorker.id || (updatedWorker.masterWorkerId && p.worker_id === updatedWorker.masterWorkerId && p.project_id === updatedWorker.projectId)
         );
 
         const netWages = (updatedWorker.daysWorked * updatedWorker.dailyRate) + (updatedWorker.bonus || 0) - (updatedWorker.potongan || 0);
@@ -2149,13 +1543,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             receipt_attachment_id: updatedWorker.attachmentUrl !== undefined ? updatedWorker.attachmentUrl : matchedPayment.receipt_attachment_id
           });
         } else if (updatedWorker.paymentDate || updatedWorker.status === 'LUNAS' || updatedWorker.status === 'SEBAGIAN') {
-          let mandorUuid = state.currentUser?.id;
-          if (!mandorUuid || !isUuidFormat(mandorUuid)) {
-            mandorUuid = (await getMandorUuid(state.currentUser?.username || state.currentUser?.name)) || MANDOR_PAUJI_UID;
-          }
           await workerService.createWorkerPayment({
             project_id: updatedWorker.projectId,
-            user_id: mandorUuid,
             week_id: targetWeekId || null,
             week_worker_id: updatedWorker.id,
             worker_id: updatedWorker.masterWorkerId || '',
@@ -2175,11 +1564,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
         }
 
-        if (state.activeProjectId) {
-          await refreshProjectState(state.activeProjectId, { includeWorkers: true });
-        } else {
-          await Promise.all([loadProjects(), loadWorkers()]);
-        }
+        await loadWorkers();
       } else {
         setState(prev => ({
           ...prev,
@@ -2288,34 +1673,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateCurrentUser = async (user: User) => {
-    const authUsername =
-      user.username ||
-      state.currentUser?.username ||
-      localStorage.getItem("dataku_user") ||
-      DEFAULT_MANDOR_USERNAME;
-    const resolvedDisplayName = resolveMandorDisplayName(
-      user.displayName || user.name,
-      user.id || state.currentUser?.id,
-      user.displayName || user.name
-    );
-    const normalizedUser: User = {
-      ...user,
-      username: authUsername,
-      displayName: resolvedDisplayName,
-      name: resolvedDisplayName
-    };
     setState(prev => ({
       ...prev,
-      currentUser: normalizedUser
+      currentUser: user
     }));
-    localStorage.setItem("dataku_user", authUsername);
-    localStorage.setItem("dataku_display_name", resolvedDisplayName);
+    localStorage.setItem("dataku_user", user.name);
 
-    if (isSupabaseConfigured && normalizedUser.id) {
+    if (isSupabaseConfigured && user.id) {
       try {
-        await appSettingsService.saveSettings(normalizedUser.id, identityConfig, printSettings, normalizedUser);
+        await appSettingsService.saveSettings(user.id, identityConfig, printSettings, user);
         // Refetch and re-apply newest settings record to ensure state is single-source
-        const dbRow = await appSettingsService.fetchSettings(normalizedUser.id);
+        const dbRow = await appSettingsService.fetchSettings(user.id);
         if (dbRow) applySettingsToState(dbRow);
       } catch (err) {
         console.error('[DATAKU] Failed to sync updated profile to app_settings:', err);
@@ -2344,7 +1712,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         loginUser,
         logoutUser,
         addProject,
-        refreshProjects: loadProjects,
         setActiveProject,
         archiveProject,
         updateProject,

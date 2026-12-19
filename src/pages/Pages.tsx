@@ -6,10 +6,9 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
-import { Card, Button, Badge, Modal, Input, TextArea, Select, Toast } from '../components/Common';
+import { Card, Button, Badge, Modal, Input, TextArea, Select } from '../components/Common';
 import { formatRupiah, formatTanggal, formatTanggalWaktu } from '../utils/format';
-import { combineDateTime, getJakartaDateString, getJakartaTimeInputString, getTransactionPeriodMetadata } from '../utils/datetime';
-import { computeProjectFinanceSummary } from '../utils/financeSummary';
+import { combineDateTime, getJakartaTimeInputString, getTransactionPeriodMetadata } from '../utils/datetime';
 import { ProjectCalculator } from '../components/Calculator';
 import {
   TrendingUp,
@@ -44,7 +43,7 @@ import { Transaction, Material, MaterialLog, Worker, DailyReport, Project, Mater
 import { buildCurrentReportData, exportReportToExcel, exportReportToCSV } from '../utils/rekapEngine';
 import { PrintPreviewModal } from '../components/PrintPreviewModal';
 import { documentService } from '../services/documentService';
-import { getMandorUuid, isUuidFormat, DEFAULT_MANDOR_DISPLAY_NAME, DEFAULT_MANDOR_USERNAME } from '../services/userService';
+import { getMandorUuid, isUuidFormat } from '../services/userService';
 import { printSettingsService, DEFAULT_PRINT_SETTINGS } from '../services/printSettingsService';
 import html2canvas from 'html2canvas';
 import JSZip from 'jszip';
@@ -128,11 +127,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   setTab,
   onEditProject
 }) => {
-  const { state, archiveProject, refreshProjects } = useApp();
-  const activeProj =
-    state.projects.find(p => p.id === state.activeProjectId) ||
-    state.projects.find(p => !p.isArchived) ||
-    state.projects[0];
+  const { state, archiveProject } = useApp();
+  const activeProj = state.projects.find(p => p.id === state.activeProjectId);
 
   if (!activeProj) {
     return (
@@ -141,79 +137,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           🚧
         </div>
         <h3 className="text-xl font-chunky text-[#0F172A] uppercase mb-2">Belum Ada Proyek Aktif</h3>
-        <p className="text-xs text-[#64748B] font-bold max-w-sm mb-4 uppercase">
+        <p className="text-xs text-[#64748B] font-bold max-w-sm mb-6 uppercase">
           Anda perlu membuat atau memilih proyek aktif terlebih dahulu untuk mulai mencatat keuangan dan material.
         </p>
-        {state.projectLoadError && (
-          <div className="mb-5 max-w-md w-full p-3 bg-amber-50 border-2 border-[#0F172A] rounded-xl text-[11px] font-bold text-[#92400E] text-left">
-            <span className="block font-black uppercase text-[#0F172A] mb-0.5">Info Diagnostik Database:</span>
-            {state.projectLoadError}
-          </div>
-        )}
-        <div className="flex flex-wrap items-center justify-center gap-3">
-          <Button variant="ghost" onClick={() => refreshProjects()}>
-            Muat Ulang Proyek
-          </Button>
-          <Button variant="secondary" onClick={() => setTab('proyek')}>
-            <Plus className="w-4.5 h-4.5" /> Buat Proyek Baru
-          </Button>
-        </div>
+        <Button variant="secondary" onClick={() => setTab('proyek')}>
+          <Plus className="w-4.5 h-4.5" /> Buat Proyek Baru
+        </Button>
       </div>
     );
   }
 
-  // Calculate totals for active project (sinkron RPC get_dataku_cash_summary dengan fallback arus kas murni)
-  const dbProjectWallet = state.projectWallets?.find(
-    pw => pw.project_id === activeProj.id
-  );
-  const activeWalletId =
-    (dbProjectWallet?.wallet_id && isUuidFormat(dbProjectWallet.wallet_id) ? dbProjectWallet.wallet_id.trim() : null) ||
-    (activeProj.walletId && isUuidFormat(activeProj.walletId) ? activeProj.walletId.trim() : null) ||
-    state.wallets?.find(w => w.projectId === activeProj.id)?.id ||
-    null;
-  const activeProjWithDbWallet: Project = {
-    ...activeProj,
-    walletId: activeWalletId,
-    budget: Math.max(0, Number(dbProjectWallet?.budget_amount ?? dbProjectWallet?.budget ?? activeProj.budget) || 0)
-  };
-  const txMap = new Map<string, Transaction>();
-  for (const t of state.transactions) {
-    if (t.projectId === activeProj.id || (activeWalletId && t.walletId === activeWalletId)) {
-      txMap.set(t.id, t);
-    }
-  }
-  const projectTxs = Array.from(txMap.values());
+  // Calculate totals for active project
+  const projectTxs = state.transactions.filter(t => t.projectId === activeProj.id);
+  const totalDanaMasuk = projectTxs.filter(t => t.type === 'DANA_MASUK').reduce((acc, c) => acc + c.amount, 0);
+  const totalPengeluaran = projectTxs.filter(t => t.type === 'PENGELUARAN' || t.type === 'UPAH_TUKANG').reduce((acc, c) => acc + c.amount, 0);
+  const saldoProyek = totalDanaMasuk - totalPengeluaran;
 
-  const localSummary = computeProjectFinanceSummary(
-    activeProjWithDbWallet,
-    state.transactions,
-    state.walletTransfers || []
-  );
-  const rawRpcSummary =
-    state.cashSummary &&
-    state.cashSummary.projectId === activeProj.id &&
-    state.cashSummary.source === 'rpc'
-      ? state.cashSummary
-      : null;
-  const useRpcSummary = Boolean(
-    rawRpcSummary &&
-    (!activeWalletId || !rawRpcSummary.walletId || rawRpcSummary.walletId === activeWalletId) &&
-    !(
-      projectTxs.length > 0 &&
-      rawRpcSummary.totalIncome === 0 &&
-      rawRpcSummary.totalExpense === 0 &&
-      (localSummary.totalDanaMasuk !== 0 || localSummary.totalPengeluaran !== 0)
-    )
-  );
-
-  const totalDanaMasuk = useRpcSummary && rawRpcSummary ? rawRpcSummary.totalIncome : localSummary.totalDanaMasuk;
-  const totalPengeluaran = useRpcSummary && rawRpcSummary ? rawRpcSummary.totalExpense : localSummary.totalPengeluaran;
-  const saldoProyek = useRpcSummary && rawRpcSummary ? rawRpcSummary.balance : localSummary.saldoProyek;
-  const effectiveBudget = activeProjWithDbWallet.budget;
-  const budgetTerpakaiPersen =
-    effectiveBudget > 0
-      ? Math.min(100, Math.round((totalPengeluaran / effectiveBudget) * 1000) / 10)
-      : localSummary.budgetTerpakaiPersen;
+  // Budget calculations
+  const budgetTerpakaiPersen = Math.min(100, Math.round((totalPengeluaran / activeProj.budget) * 1000) / 10);
 
   // Today daily report check
   const todayStr = new Date().toISOString().substring(0, 10);
@@ -255,7 +196,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           SELAMAT DATANG,
         </span>
         <h2 className="text-3xl font-chunky text-[#0F172A] uppercase leading-tight">
-          HALO, {state.currentUser?.displayName || state.currentUser?.name || DEFAULT_MANDOR_DISPLAY_NAME}!
+          HALO, {state.currentUser?.name || 'PAUJI'}!
         </h2>
         <p className="text-xs text-[#475569] font-bold mt-2 leading-normal uppercase">
           Senang melihat Anda kembali. Mari catat aktivitas proyek hari ini.
@@ -323,7 +264,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             />
           </div>
           <div className="flex justify-between text-[10px] text-[#475569] font-bold uppercase">
-            <span>Budget: {formatRupiah(effectiveBudget)}</span>
+            <span>Budget: {formatRupiah(activeProj.budget)}</span>
             <span>Pengeluaran: {formatRupiah(totalPengeluaran)}</span>
           </div>
         </div>
@@ -1105,32 +1046,12 @@ export const FinanceView: React.FC = () => {
   const { state, deleteTransaction, updateTransaction, updateTransactionsOrder, triggerNotification } = useApp();
   const activeProj = state.projects.find(p => p.id === state.activeProjectId);
   const [activeFilter, setActiveFilter] = useState<'SEMUA' | 'DANA_MASUK' | 'PENGELUARAN' | 'UPAH_TUKANG'>('SEMUA');
+  
+  if (!activeProj) {
+    return <div className="text-center py-8">Pilih proyek aktif terlebih dahulu.</div>;
+  }
 
-  const dbFinancePw = activeProj
-    ? state.projectWallets?.find(pw => pw.project_id === activeProj.id)
-    : undefined;
-  const activeWalletId =
-    (dbFinancePw?.wallet_id && isUuidFormat(dbFinancePw.wallet_id) ? dbFinancePw.wallet_id.trim() : null) ||
-    (activeProj?.walletId && isUuidFormat(activeProj.walletId) ? activeProj.walletId.trim() : null) ||
-    state.wallets?.find(w => w.projectId === (activeProj?.id || ''))?.id ||
-    null;
-  const activeProjWithDbWallet = activeProj
-    ? {
-        ...activeProj,
-        walletId: activeWalletId,
-        budget: Math.max(0, Number(dbFinancePw?.budget_amount ?? dbFinancePw?.budget ?? activeProj.budget) || 0)
-      }
-    : undefined;
-  const projectTxs = useMemo(() => {
-    const projId = activeProj?.id || '';
-    const map = new Map<string, Transaction>();
-    for (const t of state.transactions) {
-      if (t.projectId === projId || (activeWalletId && t.walletId === activeWalletId)) {
-        map.set(t.id, t);
-      }
-    }
-    return Array.from(map.values());
-  }, [state.transactions, activeProj?.id, activeWalletId]);
+  const projectTxs = useMemo(() => state.transactions.filter(t => t.projectId === activeProj.id), [state.transactions, activeProj.id]);
   
   // Local transactions order to allow draft drag-and-drop
   const [localTxs, setLocalTxs] = useState<Transaction[]>([]);
@@ -1149,17 +1070,11 @@ export const FinanceView: React.FC = () => {
 
   const handleDragStart = (e: React.DragEvent, index: number) => {
     setDraggedIdx(index);
-    if (e.dataTransfer) {
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', index.toString());
-    }
+    e.dataTransfer.effectAllowed = 'move';
   };
 
   const handleDragOver = (e: React.DragEvent, index: number) => {
     e.preventDefault();
-    if (e.dataTransfer) {
-      e.dataTransfer.dropEffect = 'move';
-    }
   };
 
   const handleDrop = (e: React.DragEvent, targetIdx: number) => {
@@ -1186,20 +1101,6 @@ export const FinanceView: React.FC = () => {
 
   const handleDragEnd = () => {
     setDraggedIdx(null);
-  };
-
-  const moveTransaction = (index: number, direction: 'up' | 'down') => {
-    const targetIdx = direction === 'up' ? index - 1 : index + 1;
-    if (targetIdx < 0 || targetIdx >= localTxs.length) return;
-    const reordered = [...localTxs];
-    const [item] = reordered.splice(index, 1);
-    reordered.splice(targetIdx, 0, item);
-    const normalized = reordered.map((it, idx) => ({
-      ...it,
-      displayOrder: idx + 1
-    }));
-    setLocalTxs(normalized);
-    setHasPendingChanges(true);
   };
 
   const handleSaveOrder = async () => {
@@ -1232,39 +1133,13 @@ export const FinanceView: React.FC = () => {
   const [editType, setEditType] = useState<'DANA_MASUK' | 'PENGELUARAN' | 'UPAH_TUKANG'>('PENGELUARAN');
   const [isUpdatingTx, setIsUpdatingTx] = useState(false);
 
-  if (!activeProj) {
-    return <div className="text-center py-8">Pilih proyek aktif terlebih dahulu.</div>;
-  }
-
   const currentReportData = buildCurrentReportData(state, activeProj.id, { periode: 'bulan' });
 
-  const localSummary = computeProjectFinanceSummary(
-    activeProjWithDbWallet || activeProj,
-    state.transactions,
-    state.walletTransfers || []
-  );
-  const rawRpcSummary =
-    state.cashSummary &&
-    state.cashSummary.projectId === activeProj.id &&
-    state.cashSummary.source === 'rpc'
-      ? state.cashSummary
-      : null;
-  const useRpcSummary = Boolean(
-    rawRpcSummary &&
-    (!activeWalletId || !rawRpcSummary.walletId || rawRpcSummary.walletId === activeWalletId) &&
-    !(
-      projectTxs.length > 0 &&
-      rawRpcSummary.totalIncome === 0 &&
-      rawRpcSummary.totalExpense === 0 &&
-      (localSummary.totalDanaMasuk !== 0 || localSummary.totalPengeluaran !== 0)
-    )
-  );
-
-  const totalDana = useRpcSummary && rawRpcSummary ? rawRpcSummary.totalIncome : localSummary.totalDanaMasuk;
-  const totalPengeluaran = useRpcSummary && rawRpcSummary ? rawRpcSummary.totalExpense : localSummary.totalPengeluaran;
-  const totalWages = useRpcSummary && rawRpcSummary ? rawRpcSummary.totalWages : localSummary.totalWages;
-  const totalExpensesOnly = useRpcSummary && rawRpcSummary ? rawRpcSummary.totalExpensesOnly : localSummary.totalExpensesOnly;
-  const saldoProyek = useRpcSummary && rawRpcSummary ? rawRpcSummary.balance : localSummary.saldoProyek;
+  const totalDana = projectTxs.filter(t => t.type === 'DANA_MASUK').reduce((acc, c) => acc + c.amount, 0);
+  const totalPengeluaran = projectTxs.filter(t => t.type === 'PENGELUARAN' || t.type === 'UPAH_TUKANG').reduce((acc, c) => acc + c.amount, 0);
+  const totalWages = projectTxs.filter(t => t.type === 'UPAH_TUKANG').reduce((acc, c) => acc + c.amount, 0);
+  const totalExpensesOnly = projectTxs.filter(t => t.type === 'PENGELUARAN').reduce((acc, c) => acc + c.amount, 0);
+  const saldoProyek = totalDana - totalPengeluaran;
 
   const filteredTxs = localTxs.filter(tx => {
     if (activeFilter === 'SEMUA') return true;
@@ -1287,19 +1162,18 @@ export const FinanceView: React.FC = () => {
     setEditCategory(tx.category);
     setEditRecipient(tx.sourceOrRecipient);
     setEditNotes(tx.notes || '');
-
-    const rawDate = tx.date || '';
-    if (tx.transactionTime && /^\d{2}:\d{2}/.test(tx.transactionTime)) {
-      setEditDate(rawDate ? getJakartaDateString(rawDate) : getJakartaDateString());
-      setEditTime(tx.transactionTime.substring(0, 5));
-    } else if (rawDate && rawDate.includes('T')) {
-      setEditDate(getJakartaDateString(rawDate));
-      setEditTime(getJakartaTimeInputString(rawDate));
+    
+    const isoDateStr = tx.date;
+    if (isoDateStr && isoDateStr.includes('T')) {
+      const parts = isoDateStr.split('T');
+      setEditDate(parts[0]);
+      const timePart = parts[1].substring(0, 5); // HH:MM
+      setEditTime(timePart);
     } else {
-      setEditDate(rawDate || getJakartaDateString());
+      setEditDate(isoDateStr || '');
       setEditTime(getJakartaTimeInputString());
     }
-
+    
     setEditType(tx.type);
     setShowEditModal(true);
   };
@@ -1309,21 +1183,13 @@ export const FinanceView: React.FC = () => {
     if (!editingTx) return;
     setIsUpdatingTx(true);
     try {
-      const preservedSeconds =
-        editingTx.transactionTime &&
-        editingTx.transactionTime.substring(0, 5) === editTime
-          ? editingTx.transactionTime
-          : `${editTime}:00`;
-
       await updateTransaction({
         id: editingTx.id,
-        walletId: editingTx.walletId,
         amount: Number(editAmount) || 0,
         category: editCategory,
         sourceOrRecipient: editRecipient,
         notes: editNotes,
         date: combineDateTime(editDate, editTime),
-        transactionTime: preservedSeconds,
         type: editType
       });
       setShowEditModal(false);
@@ -1340,14 +1206,11 @@ export const FinanceView: React.FC = () => {
     setShowConfirmDelete(true);
   };
 
-  const confirmDelete = async () => {
+  const confirmDelete = () => {
     if (selectedTx) {
-      try {
-        await deleteTransaction(selectedTx.id);
-      } finally {
-        setShowConfirmDelete(false);
-        setSelectedTx(null);
-      }
+      deleteTransaction(selectedTx.id);
+      setShowConfirmDelete(false);
+      setSelectedTx(null);
     }
   };
 
@@ -1504,28 +1367,8 @@ export const FinanceView: React.FC = () => {
                 <div className="flex justify-between items-start gap-2.5">
                   <div className="flex items-start gap-3">
                     {activeFilter === 'SEMUA' && (
-                      <div className="flex items-center gap-1.5 shrink-0 pt-1">
-                        <GripVertical className="w-4 h-4 text-slate-500 cursor-grab active:cursor-grabbing" />
-                        <div className="flex flex-col gap-0.5">
-                          <button
-                            type="button"
-                            onClick={(e) => { e.stopPropagation(); moveTransaction(index, 'up'); }}
-                            disabled={index === 0}
-                            className="w-5 h-5 bg-slate-100 hover:bg-slate-200 disabled:opacity-30 rounded text-[10px] font-bold flex items-center justify-center text-[#0F172A]"
-                            title="Pindahkan ke atas"
-                          >
-                            ▲
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => { e.stopPropagation(); moveTransaction(index, 'down'); }}
-                            disabled={index === localTxs.length - 1}
-                            className="w-5 h-5 bg-slate-100 hover:bg-slate-200 disabled:opacity-30 rounded text-[10px] font-bold flex items-center justify-center text-[#0F172A]"
-                            title="Pindahkan ke bawah"
-                          >
-                            ▼
-                          </button>
-                        </div>
+                      <div className="pt-2 text-slate-400 hover:text-slate-600 transition-colors cursor-grab" title="Geser untuk mengurutkan">
+                        <GripVertical className="w-4 h-4" />
                       </div>
                     )}
                     <div className={`w-10 h-10 rounded-xl border-2 border-[#0F172A] shadow-neo-sm flex items-center justify-center font-bold text-sm ${tx.type === 'DANA_MASUK' ? 'bg-[#D1FAE5]' : 'bg-[#FEE2E2]'}`}>
@@ -2837,7 +2680,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ onAddWorkerClick, onPa
                       <div className="mt-12 grid grid-cols-2 gap-12 text-center text-xs font-bold select-none">
                         <div>
                           <p className="mb-14 text-slate-500 uppercase font-bold text-[9px]">Pemberi Dana (Mandor)</p>
-                          <p className="underline uppercase">{state.currentUser?.displayName || state.currentUser?.name || DEFAULT_MANDOR_DISPLAY_NAME}</p>
+                          <p className="underline uppercase">{state.currentUser?.name || 'PAUJI'}</p>
                           <p className="text-[9px] text-slate-400 font-semibold mt-0.5">DATAKU MANDOR SYSTEM</p>
                         </div>
                         <div>
@@ -3163,7 +3006,7 @@ interface ProjectListViewProps {
 }
 
 export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjectClick }) => {
-  const { state, setActiveProject, archiveProject, updateProject, deleteProject, refreshProjects } = useApp();
+  const { state, setActiveProject, archiveProject, updateProject, deleteProject } = useApp();
 
   // Deletion state
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -3182,9 +3025,6 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
   const [editStartDate, setEditStartDate] = useState('');
   const [editTargetDate, setEditTargetDate] = useState('');
   const [editNotes, setEditNotes] = useState('');
-  const [isSavingEdit, setIsSavingEdit] = useState(false);
-  const [editError, setEditError] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ message: string; type: 'success' | 'danger' } | null>(null);
 
   const handleOpenEdit = (p: Project) => {
     setProjectToEdit(p);
@@ -3195,41 +3035,26 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
     setEditStartDate(p.startDate);
     setEditTargetDate(p.targetDate);
     setEditNotes(p.notes || '');
-    setEditError(null);
     setShowEditModal(true);
   };
 
-  const handleSaveEdit = async (e: React.FormEvent) => {
+  const handleSaveEdit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!projectToEdit || isSavingEdit) return;
+    if (!projectToEdit) return;
 
-    setIsSavingEdit(true);
-    setEditError(null);
-    try {
-      await updateProject({
-        ...projectToEdit,
-        name: editName.trim(),
-        location: editLocation.trim(),
-        owner: editOwner.trim(),
-        budget: Math.max(0, Number(editBudget) || 0),
-        startDate: editStartDate,
-        targetDate: editTargetDate,
-        notes: editNotes
-      });
+    updateProject({
+      ...projectToEdit,
+      name: editName,
+      location: editLocation,
+      owner: editOwner,
+      budget: Number(editBudget),
+      startDate: editStartDate,
+      targetDate: editTargetDate,
+      notes: editNotes
+    });
 
-      setToast({
-        message: `Perubahan proyek "${editName.trim()}" berhasil disimpan ke database.`,
-        type: 'success'
-      });
-      setShowEditModal(false);
-      setProjectToEdit(null);
-    } catch (err: any) {
-      const errMsg = err?.message || 'Gagal menyimpan perubahan proyek ke database.';
-      setEditError(errMsg);
-      setToast({ message: errMsg, type: 'danger' });
-    } finally {
-      setIsSavingEdit(false);
-    }
+    setShowEditModal(false);
+    setProjectToEdit(null);
   };
 
   const handleOpenDelete = (p: Project) => {
@@ -3248,13 +3073,6 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
 
   return (
     <div className="space-y-6">
-      {toast && (
-        <Toast
-          message={toast.message}
-          type={toast.type}
-          onClose={() => setToast(null)}
-        />
-      )}
       <div className="flex justify-between items-center select-none">
         <span className="text-[10px] font-extrabold text-[#64748B] uppercase tracking-wider">
           DAFTAR PROYEK KONSTRUKSI
@@ -3267,8 +3085,6 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
       <div className="space-y-4">
         {state.projects.map((p) => {
           const isActive = p.id === state.activeProjectId;
-          const dbPw = state.projectWallets?.find(pw => pw.project_id === p.id);
-          const dbBudget = Math.max(0, Number(dbPw?.budget_amount ?? dbPw?.budget ?? p.budget) || 0);
           
           return (
             <Card
@@ -3296,7 +3112,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
 
                   <div className="pt-2">
                     <span className="text-[9px] font-extrabold text-[#64748B] uppercase block">BUDGET TOTAL PROYEK</span>
-                    <span className="text-lg font-chunky text-[#0F172A]">{formatRupiah(dbBudget)}</span>
+                    <span className="text-lg font-chunky text-[#0F172A]">{formatRupiah(p.budget)}</span>
                   </div>
                 </div>
 
@@ -3311,7 +3127,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
                       ✓ Sedang Dibuka
                     </span>
                   )}
-
+                  
                   {/* Edit Project Button */}
                   <button
                     onClick={() => handleOpenEdit(p)}
@@ -3346,20 +3162,9 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
             <Briefcase className="w-10 h-10 text-[#64748B] mx-auto opacity-40 mb-3" />
             <h3 className="text-base font-chunky text-[#0F172A] uppercase mb-1">Belum Ada Proyek Terdaftar</h3>
             <p className="text-[10px] text-[#94A3B8] font-bold uppercase mb-4">Mulai bangun karir Mandor dengan mendaftarkan proyek pertama Anda.</p>
-            {state.projectLoadError && (
-              <div className="mb-4 max-w-md mx-auto p-3 bg-amber-50 border-2 border-[#0F172A] rounded-xl text-[11px] font-bold text-[#92400E] text-left">
-                <span className="block font-black uppercase text-[#0F172A] mb-0.5">Info Diagnostik Database:</span>
-                {state.projectLoadError}
-              </div>
-            )}
-            <div className="flex flex-wrap items-center justify-center gap-3">
-              <Button variant="ghost" onClick={() => refreshProjects()}>
-                Muat Ulang Proyek
-              </Button>
-              <Button variant="secondary" onClick={onCreateProjectClick}>
-                + Buat Proyek Baru
-              </Button>
-            </div>
+            <Button variant="secondary" onClick={onCreateProjectClick}>
+              + Buat Proyek Baru
+            </Button>
           </div>
         )}
       </div>
@@ -3443,17 +3248,9 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
             />
           </div>
 
-          {editError && (
-            <div className="p-3 bg-red-50 border-2 border-red-500 rounded-xl text-xs font-bold text-red-700">
-              ❌ {editError}
-            </div>
-          )}
-
           <div className="flex gap-3 pt-4">
-            <Button variant="ghost" className="flex-1" type="button" disabled={isSavingEdit} onClick={() => setShowEditModal(false)}>Batal</Button>
-            <Button variant="secondary" className="flex-1" type="submit" disabled={isSavingEdit}>
-              {isSavingEdit ? 'Menyimpan...' : 'Simpan Perubahan'}
-            </Button>
+            <Button variant="ghost" className="flex-1" type="button" onClick={() => setShowEditModal(false)}>Batal</Button>
+            <Button variant="secondary" className="flex-1" type="submit">Simpan Perubahan</Button>
           </div>
         </form>
       </Modal>
@@ -3572,9 +3369,7 @@ export const SettingsView: React.FC = () => {
   const [syncingSheets, setSyncingSheets] = useState(false);
 
   // Profile Form States
-  const [profileName, setProfileName] = useState(
-    state.currentUser?.displayName || state.currentUser?.name || DEFAULT_MANDOR_DISPLAY_NAME
-  );
+  const [profileName, setProfileName] = useState(state.currentUser?.name || 'PAUJI');
   const [profilePhone, setProfilePhone] = useState(state.currentUser?.phone || '0812-3456-7890');
   const [profileEmail, setProfileEmail] = useState(state.currentUser?.email || 'pauji.mandor@dataku.com');
   const [profileAddress, setProfileAddress] = useState(state.currentUser?.address || 'Jl. Raya Konstruksi No. 45, Jakarta');
@@ -3587,31 +3382,6 @@ export const SettingsView: React.FC = () => {
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
   const [avatarUploading, setAvatarUploading] = useState(false);
   const [avatarDeleting, setAvatarDeleting] = useState(false);
-
-  useEffect(() => {
-    const nextDisplayName = state.currentUser?.displayName || state.currentUser?.name;
-    if (nextDisplayName) {
-      setProfileName(nextDisplayName);
-    }
-    if (state.currentUser?.phone) setProfilePhone(state.currentUser.phone);
-    if (state.currentUser?.email) setProfileEmail(state.currentUser.email);
-    if (state.currentUser?.address) setProfileAddress(state.currentUser.address);
-    if (state.currentUser?.company) setProfileCompany(state.currentUser.company);
-    if (state.currentUser?.jobTitle) setProfileJobTitle(state.currentUser.jobTitle);
-    if (state.currentUser?.photo !== undefined && !selectedAvatarFile) {
-      setCurrentAvatarUrl(state.currentUser.photo || '');
-    }
-  }, [
-    state.currentUser?.displayName,
-    state.currentUser?.name,
-    state.currentUser?.phone,
-    state.currentUser?.email,
-    state.currentUser?.address,
-    state.currentUser?.company,
-    state.currentUser?.jobTitle,
-    state.currentUser?.photo,
-    selectedAvatarFile
-  ]);
 
   // Hidden Input References
   const cameraInputRef = React.useRef<HTMLInputElement>(null);
@@ -3722,7 +3492,7 @@ export const SettingsView: React.FC = () => {
     e.preventDefault();
     const currentUser_id = (state.currentUser?.id && isUuidFormat(state.currentUser?.id))
       ? state.currentUser.id
-      : ((await getMandorUuid(state.currentUser?.username || state.currentUser?.name)) || '');
+      : ((await getMandorUuid(state.currentUser?.name)) || '');
     let finalPhotoUrl = currentAvatarUrl;
 
     if (isSupabaseConfigured) {
@@ -3827,9 +3597,7 @@ export const SettingsView: React.FC = () => {
         // Update local app context
         updateCurrentUser({
           id: currentUser_id,
-          username: state.currentUser?.username || DEFAULT_MANDOR_USERNAME,
           name: profileName,
-          displayName: profileName,
           phone: profilePhone,
           email: profileEmail,
           address: profileAddress,
@@ -3858,9 +3626,7 @@ export const SettingsView: React.FC = () => {
 
       updateCurrentUser({
         id: currentUser_id,
-        username: state.currentUser?.username || DEFAULT_MANDOR_USERNAME,
         name: profileName,
-        displayName: profileName,
         phone: profilePhone,
         email: profileEmail,
         address: profileAddress,
@@ -3881,7 +3647,7 @@ export const SettingsView: React.FC = () => {
 
     const currentUser_id = (state.currentUser?.id && isUuidFormat(state.currentUser?.id))
       ? state.currentUser.id
-      : ((await getMandorUuid(state.currentUser?.username || state.currentUser?.name)) || '');
+      : ((await getMandorUuid(state.currentUser?.name)) || '');
 
     if (isSupabaseConfigured) {
       setAvatarDeleting(true);
@@ -3919,9 +3685,7 @@ export const SettingsView: React.FC = () => {
         // 4. Refresh profile locally
         updateCurrentUser({
           id: currentUser_id,
-          username: state.currentUser?.username || DEFAULT_MANDOR_USERNAME,
           name: profileName,
-          displayName: profileName,
           phone: profilePhone,
           email: profileEmail,
           address: profileAddress,
@@ -3945,9 +3709,7 @@ export const SettingsView: React.FC = () => {
 
       updateCurrentUser({
         id: currentUser_id,
-        username: state.currentUser?.username || DEFAULT_MANDOR_USERNAME,
         name: profileName,
-        displayName: profileName,
         phone: profilePhone,
         email: profileEmail,
         address: profileAddress,

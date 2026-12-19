@@ -3,12 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { SupabaseProjectWallet } from './supabase';
-
 export interface User {
   id?: string;
-  username?: string;
-  displayName?: string;
   name: string;
   photo: string;
   phone: string;
@@ -29,7 +25,6 @@ export interface Project {
   notes: string;
   isArchived: boolean;
   isActive: boolean;
-  walletId?: string | null;
   createdBy?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -50,42 +45,7 @@ export interface Transaction {
   photos: string[];
   status?: 'BELUM_DIBAYAR' | 'SEBAGIAN' | 'LUNAS'; // Khusus upah
   displayOrder?: number;
-  walletId?: string | null;
-  transactionTime?: string;
-  referenceId?: string | null;
   createdAt?: string;
-}
-
-export interface WalletTransfer {
-  id: string;
-  projectId?: string | null;
-  fromWalletId?: string | null;
-  toWalletId?: string | null;
-  amount: number;
-  date: string;
-  description?: string;
-  createdAt?: string;
-}
-
-export interface Wallet {
-  id: string;
-  projectId?: string | null;
-  name?: string;
-  balance: number;
-  initialBalance?: number;
-  updatedAt?: string;
-}
-
-export interface CashSummary {
-  projectId: string;
-  walletId?: string | null;
-  totalIncome: number;
-  totalExpense: number;
-  totalWages: number;
-  totalExpensesOnly: number;
-  balance: number;
-  source: 'rpc' | 'local';
-  updatedAt: string;
 }
 
 export type MaterialCategory =
@@ -229,12 +189,7 @@ export interface AppState {
   currentUser: User | null;
   projects: Project[];
   activeProjectId: string | null;
-  projectLoadError?: string | null;
   transactions: Transaction[];
-  walletTransfers?: WalletTransfer[];
-  wallets?: Wallet[];
-  projectWallets?: SupabaseProjectWallet[];
-  cashSummary?: CashSummary | null;
   materials: Material[];
   materialLogs: MaterialLog[];
   workers: Worker[];

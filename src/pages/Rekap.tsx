@@ -241,15 +241,6 @@ export const RekapView: React.FC = () => {
     setDraggedIdx(null);
   };
 
-  const moveTransaction = (index: number, direction: 'up' | 'down') => {
-    const targetIdx = direction === 'up' ? index - 1 : index + 1;
-    if (targetIdx < 0 || targetIdx >= localTxs.length) return;
-    const reordered = [...localTxs];
-    const [item] = reordered.splice(index, 1);
-    reordered.splice(targetIdx, 0, item);
-    setLocalTxs(reordered);
-  };
-
   const handleSaveOrder = async () => {
     setIsSavingOrder(true);
     try {
@@ -734,29 +725,7 @@ export const RekapView: React.FC = () => {
                                   >
                                     <div className="flex items-start sm:items-center gap-2.5">
                                       {isReorderMode && (
-                                        <div className="flex items-center gap-1.5 shrink-0">
-                                          <GripVertical className="w-4 h-4 text-slate-500 cursor-grab active:cursor-grabbing" />
-                                          <div className="flex flex-col gap-0.5">
-                                            <button
-                                              type="button"
-                                              onClick={(e) => { e.stopPropagation(); moveTransaction(globalIdx, 'up'); }}
-                                              disabled={globalIdx === 0}
-                                              className="w-5 h-5 bg-slate-100 hover:bg-slate-200 disabled:opacity-30 rounded text-[10px] font-bold flex items-center justify-center text-[#0F172A]"
-                                              title="Pindahkan ke atas"
-                                            >
-                                              ▲
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={(e) => { e.stopPropagation(); moveTransaction(globalIdx, 'down'); }}
-                                              disabled={globalIdx === localTxs.length - 1}
-                                              className="w-5 h-5 bg-slate-100 hover:bg-slate-200 disabled:opacity-30 rounded text-[10px] font-bold flex items-center justify-center text-[#0F172A]"
-                                              title="Pindahkan ke bawah"
-                                            >
-                                              ▼
-                                            </button>
-                                          </div>
-                                        </div>
+                                        <GripVertical className="w-4 h-4 text-slate-300 shrink-0" />
                                       )}
                                       <span className="text-[9px] font-black font-mono text-[#0284C7] bg-[#E0F2FE] border border-[#0284C7]/25 px-1.5 py-0.5 rounded shrink-0 self-start sm:self-center">
                                         {tx.timeLabel.replace(' WIB', '')}
@@ -834,30 +803,8 @@ export const RekapView: React.FC = () => {
                         } ${isDragged ? 'opacity-30 bg-blue-50' : 'hover:bg-[#FAF8FF]'}`}
                       >
                         {isReorderMode && (
-                          <td className="p-3">
-                            <div className="flex items-center gap-1.5">
-                              <GripVertical className="w-4 h-4 text-slate-500 cursor-grab active:cursor-grabbing shrink-0" />
-                              <div className="flex flex-col gap-0.5">
-                                <button
-                                  type="button"
-                                  onClick={(e) => { e.stopPropagation(); moveTransaction(idx, 'up'); }}
-                                  disabled={idx === 0}
-                                  className="w-4 h-4 bg-slate-100 hover:bg-slate-200 disabled:opacity-30 rounded text-[9px] font-bold flex items-center justify-center text-[#0F172A]"
-                                  title="Pindahkan ke atas"
-                                >
-                                  ▲
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => { e.stopPropagation(); moveTransaction(idx, 'down'); }}
-                                  disabled={idx === localTxs.length - 1}
-                                  className="w-4 h-4 bg-slate-100 hover:bg-slate-200 disabled:opacity-30 rounded text-[9px] font-bold flex items-center justify-center text-[#0F172A]"
-                                  title="Pindahkan ke bawah"
-                                >
-                                  ▼
-                                </button>
-                              </div>
-                            </div>
+                          <td className="p-3 text-slate-300">
+                            <GripVertical className="w-4 h-4" />
                           </td>
                         )}
                         <td className="p-3 text-slate-600 whitespace-nowrap">{formatTanggal(tx.date)}</td>

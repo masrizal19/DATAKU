@@ -238,7 +238,7 @@ export const HeaderBanner: React.FC<HeaderBannerProps> = ({
           <div className="hidden lg:block">
             <span className="text-[10px] text-[#64748B] font-extrabold uppercase tracking-widest leading-none">DATAKU MANDOR</span>
             <h2 className="text-lg font-chunky text-[#0F172A] uppercase tracking-wide leading-tight mt-0.5">
-              {currentTab === 'beranda' ? `Selamat Datang, ${state.currentUser?.displayName || state.currentUser?.name || 'FAUJI'}!` : currentTab.toUpperCase()}
+              {currentTab === 'beranda' ? `Selamat Datang, ${state.currentUser?.name || 'PAUJI'}!` : currentTab.toUpperCase()}
             </h2>
           </div>
 
