@@ -21,10 +21,11 @@ export interface ProjectFinanceSummary {
 }
 
 /**
- * Menghitung ringkasan kas proyek secara sinkron dari:
- * 1. Budget awal proyek (`projects.budget`) jika belum ada transaksi 'Budget Awal' / 'Modal Awal'
- * 2. Agregasi `transactions` (`project_id` atau `wallet_id`, `transaction_type`, `amount`)
- * 3. Agregasi `wallet_transfers` (`from_wallet_id`, `to_wallet_id`, `amount`)
+ * Menghitung arus kas proyek secara murni (terpisah dari budget proyek):
+ * - Dana Masuk = total transaksi `income` (tanpa menggabungkan `projects.budget`) + transfer masuk
+ * - Pengeluaran = total transaksi `expense` (operasional/material + upah tukang tanpa double-count) + transfer keluar
+ * - Saldo Kas = Dana Masuk - Pengeluaran
+ * - Budget proyek (`projects.budget`) dipakai khusus untuk progress bar & rekap budget
  */
 export function computeProjectFinanceSummary(
   project: Project,
@@ -34,7 +35,7 @@ export function computeProjectFinanceSummary(
   const budgetAwal = Math.max(0, Number(project.budget) || 0);
   const projectWalletId = project.walletId || null;
 
-  // Deduplikasi transaksi yang terhubung lewat project_id maupun wallet_id
+  // Deduplikasi transaksi berdasarkan ID agar tidak terjadi double-count
   const txMap = new Map<string, Transaction>();
   for (const tx of transactions) {
     const matchesProject = tx.projectId === project.id;
@@ -48,10 +49,16 @@ export function computeProjectFinanceSummary(
   let txDanaMasuk = 0;
   let totalWages = 0;
   let totalExpensesOnly = 0;
+  let hasSeededBudgetTx = false;
 
   for (const tx of projectTxs) {
     const amount = Number(tx.amount) || 0;
     if (tx.type === 'DANA_MASUK') {
+      // Abaikan transaksi seed otomatis 'Budget Awal' yang reference_id-nya menunjuk ke project.id
+      if (tx.referenceId && tx.referenceId === project.id) {
+        hasSeededBudgetTx = true;
+        continue;
+      }
       txDanaMasuk += amount;
     } else if (tx.type === 'UPAH_TUKANG') {
       totalWages += amount;
@@ -60,7 +67,7 @@ export function computeProjectFinanceSummary(
     }
   }
 
-  // Agregasi transfer dompet masuk & keluar (tanpa menghitung ganda transfer internal)
+  // Agregasi transfer dompet masuk & keluar (tanpa menghitung transfer internal)
   let transfersIn = 0;
   let transfersOut = 0;
   for (const tr of walletTransfers) {
@@ -78,26 +85,15 @@ export function computeProjectFinanceSummary(
     }
   }
 
-  // Cegah double-counting jika sudah ada transaksi modal/budget awal di `transactions`
-  const hasSeededBudgetTx = projectTxs.some(
-    t =>
-      t.type === 'DANA_MASUK' &&
-      (
-        t.referenceId === project.id ||
-        /^(budget awal|modal awal)/i.test((t.category || '').trim())
-      )
-  );
-
-  // Gunakan budget awal proyek sebagai saldo awal bila belum tercatat sebagai transaksi
-  const initialBudgetApplied = hasSeededBudgetTx ? 0 : budgetAwal;
-
-  const totalDanaMasuk = initialBudgetApplied + txDanaMasuk + transfersIn;
-  const totalPengeluaran = totalWages + totalExpensesOnly + transfersOut;
+  // Saldo kas murni dari arus kas, terpisah dari budget proyek
+  const initialBudgetApplied = 0;
+  const totalDanaMasuk = txDanaMasuk + transfersIn;
+  const totalPengeluaran = totalExpensesOnly + totalWages + transfersOut;
   const saldoProyek = totalDanaMasuk - totalPengeluaran;
 
-  const basisBudget = budgetAwal > 0 ? budgetAwal : totalDanaMasuk;
-  const budgetTerpakaiPersen = basisBudget > 0
-    ? Math.min(100, Math.round((totalPengeluaran / basisBudget) * 1000) / 10)
+  // Budget proyek hanya digunakan untuk menghitung persentase progress budget
+  const budgetTerpakaiPersen = budgetAwal > 0
+    ? Math.min(100, Math.round((totalPengeluaran / budgetAwal) * 1000) / 10)
     : 0;
 
   return {

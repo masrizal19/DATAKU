@@ -603,33 +603,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         created_by: mandorUuid
       });
 
-      // Seed saldo awal dari budget ke tabel transactions bila budget > 0 & belum ada transaksi
-      if (isSupabaseConfigured && initialBudget > 0) {
-        try {
-          const existingSeed = await transactionService.findTransactionByReference(
-            created.id,
-            created.id
-          );
-          if (!existingSeed) {
-            await transactionService.createTransaction({
-              project_id: created.id,
-              wallet_id: created.wallet_id ?? null,
-              transaction_type: 'income',
-              category: 'Budget Awal',
-              amount: initialBudget,
-              recipient: proj.owner || 'Pemilik Proyek',
-              description: `Saldo budget awal proyek ${created.name}`,
-              transaction_date: proj.startDate || new Date().toISOString().substring(0, 10),
-              reference_id: created.id,
-              created_by: mandorUuid
-            });
-          }
-        } catch (seedErr) {
-          // Non-blocking: kartu Beranda tetap membaca projects.budget jika belum ada transaksi
-          console.warn('[DATAKU] Gagal membuat transaksi Budget Awal otomatis:', seedErr);
-        }
-      }
-
       localStorage.setItem(ACTIVE_PROJECT_KEY, created.id);
       triggerNotification(`Proyek "${created.name}" berhasil dibuat.`, 'INFO');
       await loadProjects();
@@ -668,22 +641,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         description: proj.notes,
         status: proj.isArchived ? 'archived' : 'active'
       });
-
-      // Sinkronkan nominal transaksi 'Budget Awal' jika proyek memiliki transaksi seed otomatis
-      if (isSupabaseConfigured) {
-        try {
-          const seededTx = await transactionService.findTransactionByReference(proj.id, proj.id);
-          if (seededTx && Number(seededTx.amount) !== normalizedBudget) {
-            await transactionService.updateTransaction(seededTx.id, {
-              amount: normalizedBudget,
-              recipient: proj.owner || seededTx.recipient,
-              preserveTime: true
-            });
-          }
-        } catch (syncErr) {
-          console.warn('[DATAKU] Sinkronisasi Budget Awal dilewati:', syncErr);
-        }
-      }
 
       triggerNotification(`Proyek "${proj.name}" berhasil diperbarui.`, 'INFO');
       await Promise.all([
