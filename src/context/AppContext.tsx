@@ -107,6 +107,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       transactions: [],
       walletTransfers: [],
       wallets: [],
+      projectWallets: [],
       cashSummary: null,
       materials: [],
       materialLogs: [],
@@ -549,18 +550,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const activeProjectId = activeProjectIdRef.current;
 
       const mandorUuid = await getMandorUuid(currentUser?.name);
-      const data = await projectService.getProjects(mandorUuid);
+      const [data, projectWalletsList] = await Promise.all([
+        projectService.getProjects(mandorUuid),
+        projectService.getProjectWallets()
+      ]);
       if (projectService.isProjectsTableMissing()) {
         setState(prev =>
           prev.projects.length > 0
             ? prev
-            : { ...prev, projects: [], activeProjectId: null }
+            : { ...prev, projects: [], projectWallets: [], activeProjectId: null }
         );
         return;
       }
       const storedActiveId = localStorage.getItem(ACTIVE_PROJECT_KEY);
+      const pwByProjectId = new Map(
+        projectWalletsList.map(pw => [pw.project_id, pw])
+      );
 
-      const mapped = data.map(p => mapSupabaseProjectToProject(p, storedActiveId));
+      const mapped = data.map(p => mapSupabaseProjectToProject(p, storedActiveId, pwByProjectId.get(p.id) || null));
 
       let nextActiveId = storedActiveId || activeProjectId;
       const activeExists = mapped.some(p => p.id === nextActiveId && !p.isArchived);
@@ -583,6 +590,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setState(prev => ({
         ...prev,
         projects: updatedProjects,
+        projectWallets: projectWalletsList,
         activeProjectId: nextActiveId
       }));
 
@@ -611,10 +619,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     opts?: { includeMaterials?: boolean; includeWorkers?: boolean; walletId?: string | null }
   ) => {
     if (!isSupabaseConfigured || !projectId) return;
+    await projectService.syncAllLinkedProjectWallets();
+    const resolvedWalletId = await transactionService.resolveProjectWalletId(projectId, opts?.walletId);
     const tasks: Promise<any>[] = [
       loadProjects(),
-      loadTransactions(projectId, opts?.walletId),
-      loadCashSummary(projectId, opts?.walletId),
+      loadTransactions(projectId, resolvedWalletId),
+      loadCashSummary(projectId, resolvedWalletId),
       loadNotifications(projectId)
     ];
     if (opts?.includeMaterials) {
@@ -783,7 +793,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     localStorage.removeItem("dataku_user");
     localStorage.removeItem("dataku_mandor_id");
     localStorage.removeItem(ACTIVE_PROJECT_KEY);
-    setState(prev => ({ ...prev, currentUser: null, projects: [], activeProjectId: null }));
+    setState(prev => ({ ...prev, currentUser: null, projects: [], projectWallets: [], activeProjectId: null }));
     window.location.reload();
   };
 
@@ -892,9 +902,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         user_id: mandorUuid || null,
         initial_balance: 0
       });
-      if (createdWallet?.id && isUuidFormat(createdWallet.id)) {
-        finalWalletId = createdWallet.id.trim();
+      if (!createdWallet?.id || !isUuidFormat(createdWallet.id)) {
+        throw new Error('Gagal membuat wallet baru: ID wallet tidak valid dari database.');
       }
+      finalWalletId = createdWallet.id.trim();
+    }
+
+    if (!finalWalletId || !isUuidFormat(finalWalletId)) {
+      throw new Error('Wallet ID tidak valid atau belum dipilih.');
     }
 
     const synced = await projectService.upsertProjectWalletConfig({
@@ -904,18 +919,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       user_id: mandorUuid || null
     });
 
-    const resolvedWallet = synced.projectWallet?.wallet_id || synced.project?.wallet_id || finalWalletId || null;
+    const resolvedWallet = synced.projectWallet?.wallet_id || synced.project?.wallet_id || finalWalletId;
+    if (!resolvedWallet || !isUuidFormat(resolvedWallet)) {
+      throw new Error('Wallet belum terhubung di database (dataku_project_wallets).');
+    }
+
+    const freshProjectWallets = await projectService.getProjectWallets();
+    setState(prev => ({
+      ...prev,
+      projectWallets: freshProjectWallets,
+      projects: prev.projects.map(p =>
+        p.id === params.projectId
+          ? { ...p, walletId: resolvedWallet, budget: safeBudget }
+          : p
+      )
+    }));
+
+    if (state.activeProjectId === params.projectId) {
+      await refreshProjectState(params.projectId, { walletId: resolvedWallet });
+    } else {
+      await Promise.all([
+        loadProjects(),
+        loadNotifications(params.projectId)
+      ]);
+    }
 
     triggerNotification(
       `Wallet & Budget proyek "${targetProj?.name || ''}" berhasil dihubungkan & disimpan.`,
       'INFO'
     );
-
-    if (state.activeProjectId === params.projectId) {
-      await refreshProjectState(params.projectId, { walletId: resolvedWallet });
-    } else {
-      await loadProjects();
-    }
 
     return { walletId: resolvedWallet, budget: safeBudget };
   };
@@ -977,7 +1009,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       if (isSupabaseConfigured) {
         const activeProj = state.projects.find(p => p.id === activeProjId);
-        const preferredWalletId = activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
+        const dbPwWalletId = state.projectWallets?.find(pw => pw.project_id === activeProjId && isUuidFormat(pw.wallet_id))?.wallet_id || null;
+        const preferredWalletId = dbPwWalletId || activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
         const resolvedWalletId = await transactionService.resolveProjectWalletId(activeProjId, preferredWalletId);
         const { datePart, timePart } = extractDateAndTime(tx.date);
 
@@ -1082,7 +1115,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       if (isSupabaseConfigured) {
         const activeProj = state.projects.find(p => p.id === activeProjId);
-        const preferredWalletId = activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
+        const dbPwWalletId = state.projectWallets?.find(pw => pw.project_id === activeProjId && isUuidFormat(pw.wallet_id))?.wallet_id || null;
+        const preferredWalletId = dbPwWalletId || activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
         const resolvedWalletId = await transactionService.resolveProjectWalletId(activeProjId, preferredWalletId);
         const { datePart, timePart } = extractDateAndTime(tx.date);
 
@@ -1171,7 +1205,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       let resolvedWalletId: string | null = null;
       if (isSupabaseConfigured) {
         const activeProj = state.projects.find(p => p.id === activeProjId);
-        const preferredWalletId = activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
+        const dbPwWalletId = state.projectWallets?.find(pw => pw.project_id === activeProjId && isUuidFormat(pw.wallet_id))?.wallet_id || null;
+        const preferredWalletId = dbPwWalletId || activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
         resolvedWalletId = await transactionService.resolveProjectWalletId(activeProjId, preferredWalletId);
         const { datePart, timePart } = extractDateAndTime(log.date);
         const txTimestamp = `${datePart}T${timePart}+07:00`;
@@ -1304,7 +1339,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       if (isSupabaseConfigured) {
         const activeProj = state.projects.find(p => p.id === activeProjId);
-        const preferredWalletId = activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
+        const dbPwWalletId = state.projectWallets?.find(pw => pw.project_id === activeProjId && isUuidFormat(pw.wallet_id))?.wallet_id || null;
+        const preferredWalletId = dbPwWalletId || activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
         const resolvedWalletId = await transactionService.resolveProjectWalletId(activeProjId, preferredWalletId);
         const existingMaterials = await materialService.getMaterials(activeProjId);
         const material = existingMaterials.find(m => m.id === log.materialId);
@@ -1383,7 +1419,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       if (isSupabaseConfigured) {
         const activeProj = state.projects.find(p => p.id === activeProjId);
-        const preferredWalletId = activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
+        const dbPwWalletId = state.projectWallets?.find(pw => pw.project_id === activeProjId && isUuidFormat(pw.wallet_id))?.wallet_id || null;
+        const preferredWalletId = dbPwWalletId || activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
         const resolvedWalletId = await transactionService.resolveProjectWalletId(activeProjId, preferredWalletId);
         const existingMaterials = await materialService.getMaterials(activeProjId);
         const material = existingMaterials.find(m => m.id === log.materialId);
@@ -1475,7 +1512,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       if (isSupabaseConfigured) {
         const activeProj = state.projects.find(p => p.id === activeProjId);
-        const preferredWalletId = activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
+        const dbPwWalletId = state.projectWallets?.find(pw => pw.project_id === activeProjId && isUuidFormat(pw.wallet_id))?.wallet_id || null;
+        const preferredWalletId = dbPwWalletId || activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
         const resolvedWalletId = await transactionService.resolveProjectWalletId(activeProjId, preferredWalletId);
 
         const weeks = await projectWeekService.ensureProjectWeeks(activeProjId);
@@ -1714,7 +1752,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           mandorUuid = await getMandorUuid(state.currentUser?.name);
         }
         const activeProj = activeProjId ? state.projects.find(p => p.id === activeProjId) : null;
-        const preferredWalletId = activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
+        const dbPwWalletId = activeProjId ? (state.projectWallets?.find(pw => pw.project_id === activeProjId && isUuidFormat(pw.wallet_id))?.wallet_id || null) : null;
+        const preferredWalletId = dbPwWalletId || activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
         const resolvedWalletId = activeProjId
           ? await transactionService.resolveProjectWalletId(activeProjId, preferredWalletId)
           : preferredWalletId;
@@ -1801,7 +1840,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           mandorUuid = await getMandorUuid(state.currentUser?.name);
         }
         const activeProj = activeProjId ? state.projects.find(p => p.id === activeProjId) : null;
-        const preferredWalletId = tx.walletId || activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
+        const dbPwWalletId = activeProjId ? (state.projectWallets?.find(pw => pw.project_id === activeProjId && isUuidFormat(pw.wallet_id))?.wallet_id || null) : null;
+        const preferredWalletId = tx.walletId || dbPwWalletId || activeProj?.walletId || state.wallets?.find(w => w.projectId === activeProjId)?.id || null;
         const resolvedWalletId = activeProjId
           ? await transactionService.resolveProjectWalletId(activeProjId, preferredWalletId)
           : preferredWalletId;
@@ -2004,6 +2044,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       transactions: [],
       walletTransfers: [],
       wallets: [],
+      projectWallets: [],
       cashSummary: null,
       materials: [],
       materialLogs: [],

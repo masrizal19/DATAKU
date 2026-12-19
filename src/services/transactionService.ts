@@ -360,14 +360,22 @@ export const transactionService = {
     // 2. Cek wallet eksplisit dari dataku_project_wallets / projects.wallet_id (hanya milik projectId ini)
     const explicitIds = new Set<string>();
     try {
-      const { data: pwRow, error: pwErr } = await supabase
+      const { data: pwRows, error: pwErr } = await supabase
         .from('dataku_project_wallets')
-        .select('wallet_id')
-        .eq('project_id', cleanProjectId)
-        .limit(1)
-        .maybeSingle();
-      if (!pwErr && pwRow?.wallet_id && isUuidFormat(pwRow.wallet_id)) {
-        explicitIds.add(pwRow.wallet_id.trim());
+        .select('wallet_id, updated_at, created_at')
+        .eq('project_id', cleanProjectId);
+      if (!pwErr && Array.isArray(pwRows)) {
+        const sortedPw = [...pwRows].sort((a: any, b: any) => {
+          const aValid = isUuidFormat(a?.wallet_id) ? 1 : 0;
+          const bValid = isUuidFormat(b?.wallet_id) ? 1 : 0;
+          if (aValid !== bValid) return bValid - aValid;
+          return new Date(b?.updated_at || b?.created_at || 0).getTime() - new Date(a?.updated_at || a?.created_at || 0).getTime();
+        });
+        for (const r of sortedPw) {
+          if (r?.wallet_id && isUuidFormat(r.wallet_id)) {
+            explicitIds.add(r.wallet_id.trim());
+          }
+        }
       }
     } catch {
       // table dataku_project_wallets may not exist yet
@@ -417,15 +425,20 @@ export const transactionService = {
 
     // 1. Cek dataku_project_wallets secara eksplisit berdasarkan project_id
     try {
-      const { data: pwRow, error: pwErr } = await supabase
+      const { data: pwRows, error: pwErr } = await supabase
         .from('dataku_project_wallets')
-        .select('wallet_id')
-        .eq('project_id', cleanProjectId)
-        .limit(1)
-        .maybeSingle();
+        .select('wallet_id, updated_at, created_at')
+        .eq('project_id', cleanProjectId);
 
-      if (!pwErr && pwRow?.wallet_id && isUuidFormat(pwRow.wallet_id)) {
-        return pwRow.wallet_id.trim();
+      if (!pwErr && Array.isArray(pwRows)) {
+        const bestPw = [...pwRows]
+          .filter((r: any) => r?.wallet_id && isUuidFormat(r.wallet_id))
+          .sort((a: any, b: any) =>
+            new Date(b?.updated_at || b?.created_at || 0).getTime() - new Date(a?.updated_at || a?.created_at || 0).getTime()
+          )[0];
+        if (bestPw?.wallet_id) {
+          return bestPw.wallet_id.trim();
+        }
       }
     } catch {
       // continue check

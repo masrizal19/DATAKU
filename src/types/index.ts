@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { SupabaseProjectWallet } from './supabase';
+
 export interface User {
   id?: string;
   name: string;
@@ -228,6 +230,7 @@ export interface AppState {
   transactions: Transaction[];
   walletTransfers?: WalletTransfer[];
   wallets?: Wallet[];
+  projectWallets?: SupabaseProjectWallet[];
   cashSummary?: CashSummary | null;
   materials: Material[];
   materialLogs: MaterialLog[];

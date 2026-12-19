@@ -44,6 +44,7 @@ import { Transaction, Material, MaterialLog, Worker, DailyReport, Project, Mater
 import { buildCurrentReportData, exportReportToExcel, exportReportToCSV } from '../utils/rekapEngine';
 import { PrintPreviewModal } from '../components/PrintPreviewModal';
 import { documentService } from '../services/documentService';
+import { projectService } from '../services/projectService';
 import { transactionService } from '../services/transactionService';
 import { SupabaseWallet } from '../types/supabase';
 import { getMandorUuid, isUuidFormat } from '../services/userService';
@@ -139,24 +140,50 @@ const ProjectWalletBudgetModal: React.FC<ProjectWalletBudgetModalProps> = ({
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
 
+  const dbProjectWallet = project
+    ? state.projectWallets?.find(pw => pw.project_id === project.id && isUuidFormat(pw.wallet_id))
+    : undefined;
+  const activeDbWalletId =
+    (dbProjectWallet?.wallet_id && isUuidFormat(dbProjectWallet.wallet_id) ? dbProjectWallet.wallet_id : null) ||
+    (project?.walletId && isUuidFormat(project.walletId) ? project.walletId : null);
+
   useEffect(() => {
     if (!isOpen || !project) return;
     setErrorMsg('');
-    setBudgetAmount(Math.max(0, Number(project.budget) || 0));
+    const initialBudget = Math.max(
+      0,
+      Number(dbProjectWallet?.budget_amount ?? dbProjectWallet?.budget ?? project.budget) || 0
+    );
+    setBudgetAmount(initialBudget);
     setNewWalletName(`Kas ${project.name}`);
-    const currentWalletId = project.walletId || state.wallets?.find(w => w.projectId === project.id)?.id || '';
-    setManualWalletId(currentWalletId);
-    setSelectedMode(currentWalletId ? currentWalletId : '__CREATE_NEW__');
+    const initialWalletId =
+      activeDbWalletId || state.wallets?.find(w => w.projectId === project.id)?.id || '';
+    setManualWalletId(initialWalletId);
+    setSelectedMode(initialWalletId ? initialWalletId : '__CREATE_NEW__');
 
     let cancelled = false;
     setIsLoadingWallets(true);
-    transactionService
-      .getAllWallets()
-      .then((list) => {
+    Promise.all([
+      transactionService.getAllWallets(),
+      projectService.getProjectWallet(project.id)
+    ])
+      .then(([list, freshPw]) => {
         if (cancelled) return;
         setAvailableWallets(list);
-        if (currentWalletId && !list.some(w => w.id === currentWalletId)) {
-          setSelectedMode('__MANUAL__');
+
+        const freshWalletId =
+          freshPw?.wallet_id && isUuidFormat(freshPw.wallet_id)
+            ? freshPw.wallet_id.trim()
+            : initialWalletId;
+        const freshBudget = Math.max(
+          0,
+          Number(freshPw?.budget_amount ?? freshPw?.budget ?? initialBudget) || 0
+        );
+        setBudgetAmount(freshBudget);
+
+        if (freshWalletId) {
+          setManualWalletId(freshWalletId);
+          setSelectedMode(list.some(w => w.id === freshWalletId) ? freshWalletId : '__MANUAL__');
         }
       })
       .finally(() => {
@@ -166,7 +193,8 @@ const ProjectWalletBudgetModal: React.FC<ProjectWalletBudgetModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, project, state.wallets]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, project?.id]);
 
   if (!project) return null;
 
@@ -229,7 +257,7 @@ const ProjectWalletBudgetModal: React.FC<ProjectWalletBudgetModalProps> = ({
           <p className="text-[11px] text-[#0369A1]">
             Wallet Aktif:{' '}
             <span className="font-extrabold">
-              {project.walletId ? project.walletId : 'Belum Terhubung (NULL)'}
+              {activeDbWalletId ? activeDbWalletId : 'Belum Terhubung (NULL)'}
             </span>
           </p>
         </div>
@@ -326,7 +354,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   }
 
   // Calculate totals for active project (sinkron RPC get_dataku_cash_summary dengan fallback arus kas murni)
-  const activeWalletId = activeProj.walletId || state.wallets?.find(w => w.projectId === activeProj.id)?.id || null;
+  const dbProjectWallet = state.projectWallets?.find(
+    pw => pw.project_id === activeProj.id && isUuidFormat(pw.wallet_id)
+  );
+  const activeWalletId =
+    (dbProjectWallet?.wallet_id && isUuidFormat(dbProjectWallet.wallet_id) ? dbProjectWallet.wallet_id.trim() : null) ||
+    (activeProj.walletId && isUuidFormat(activeProj.walletId) ? activeProj.walletId.trim() : null) ||
+    state.wallets?.find(w => w.projectId === activeProj.id)?.id ||
+    null;
+  const activeProjWithDbWallet: Project = {
+    ...activeProj,
+    walletId: activeWalletId,
+    budget: Math.max(0, Number(dbProjectWallet?.budget_amount ?? dbProjectWallet?.budget ?? activeProj.budget) || 0)
+  };
   const txMap = new Map<string, Transaction>();
   for (const t of state.transactions) {
     if (t.projectId === activeProj.id || (activeWalletId && t.walletId === activeWalletId)) {
@@ -336,23 +376,33 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const projectTxs = Array.from(txMap.values());
 
   const localSummary = computeProjectFinanceSummary(
-    activeProj,
+    activeProjWithDbWallet,
     state.transactions,
     state.walletTransfers || []
   );
-  const rpcSummary =
+  const rawRpcSummary =
     state.cashSummary &&
     state.cashSummary.projectId === activeProj.id &&
     state.cashSummary.source === 'rpc'
       ? state.cashSummary
       : null;
+  const useRpcSummary = Boolean(
+    rawRpcSummary &&
+    !(
+      projectTxs.length > 0 &&
+      rawRpcSummary.totalIncome === 0 &&
+      rawRpcSummary.totalExpense === 0 &&
+      (localSummary.totalDanaMasuk !== 0 || localSummary.totalPengeluaran !== 0)
+    )
+  );
 
-  const totalDanaMasuk = rpcSummary ? rpcSummary.totalIncome : localSummary.totalDanaMasuk;
-  const totalPengeluaran = rpcSummary ? rpcSummary.totalExpense : localSummary.totalPengeluaran;
-  const saldoProyek = rpcSummary ? rpcSummary.balance : localSummary.saldoProyek;
+  const totalDanaMasuk = useRpcSummary && rawRpcSummary ? rawRpcSummary.totalIncome : localSummary.totalDanaMasuk;
+  const totalPengeluaran = useRpcSummary && rawRpcSummary ? rawRpcSummary.totalExpense : localSummary.totalPengeluaran;
+  const saldoProyek = useRpcSummary && rawRpcSummary ? rawRpcSummary.balance : localSummary.saldoProyek;
+  const effectiveBudget = activeProjWithDbWallet.budget;
   const budgetTerpakaiPersen =
-    activeProj.budget > 0
-      ? Math.min(100, Math.round((totalPengeluaran / activeProj.budget) * 1000) / 10)
+    effectiveBudget > 0
+      ? Math.min(100, Math.round((totalPengeluaran / effectiveBudget) * 1000) / 10)
       : localSummary.budgetTerpakaiPersen;
 
   // Today daily report check
@@ -463,7 +513,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             />
           </div>
           <div className="flex justify-between text-[10px] text-[#475569] font-bold uppercase">
-            <span>Budget: {formatRupiah(activeProj.budget)}</span>
+            <span>Budget: {formatRupiah(effectiveBudget)}</span>
             <span>Pengeluaran: {formatRupiah(totalPengeluaran)}</span>
           </div>
         </div>
@@ -642,7 +692,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <ProjectWalletBudgetModal
         isOpen={showWalletBudgetModal}
         onClose={() => setShowWalletBudgetModal(false)}
-        project={activeProj}
+        project={activeProjWithDbWallet}
       />
 
       {/* Recent Activity Mini List */}
@@ -1261,7 +1311,21 @@ export const FinanceView: React.FC = () => {
   const activeProj = state.projects.find(p => p.id === state.activeProjectId);
   const [activeFilter, setActiveFilter] = useState<'SEMUA' | 'DANA_MASUK' | 'PENGELUARAN' | 'UPAH_TUKANG'>('SEMUA');
 
-  const activeWalletId = activeProj?.walletId || state.wallets?.find(w => w.projectId === (activeProj?.id || ''))?.id || null;
+  const dbFinancePw = activeProj
+    ? state.projectWallets?.find(pw => pw.project_id === activeProj.id && isUuidFormat(pw.wallet_id))
+    : undefined;
+  const activeWalletId =
+    (dbFinancePw?.wallet_id && isUuidFormat(dbFinancePw.wallet_id) ? dbFinancePw.wallet_id.trim() : null) ||
+    (activeProj?.walletId && isUuidFormat(activeProj.walletId) ? activeProj.walletId.trim() : null) ||
+    state.wallets?.find(w => w.projectId === (activeProj?.id || ''))?.id ||
+    null;
+  const activeProjWithDbWallet = activeProj
+    ? {
+        ...activeProj,
+        walletId: activeWalletId,
+        budget: Math.max(0, Number(dbFinancePw?.budget_amount ?? dbFinancePw?.budget ?? activeProj.budget) || 0)
+      }
+    : undefined;
   const projectTxs = useMemo(() => {
     const projId = activeProj?.id || '';
     const map = new Map<string, Transaction>();
@@ -1380,22 +1444,31 @@ export const FinanceView: React.FC = () => {
   const currentReportData = buildCurrentReportData(state, activeProj.id, { periode: 'bulan' });
 
   const localSummary = computeProjectFinanceSummary(
-    activeProj,
+    activeProjWithDbWallet || activeProj,
     state.transactions,
     state.walletTransfers || []
   );
-  const rpcSummary =
+  const rawRpcSummary =
     state.cashSummary &&
     state.cashSummary.projectId === activeProj.id &&
     state.cashSummary.source === 'rpc'
       ? state.cashSummary
       : null;
+  const useRpcSummary = Boolean(
+    rawRpcSummary &&
+    !(
+      projectTxs.length > 0 &&
+      rawRpcSummary.totalIncome === 0 &&
+      rawRpcSummary.totalExpense === 0 &&
+      (localSummary.totalDanaMasuk !== 0 || localSummary.totalPengeluaran !== 0)
+    )
+  );
 
-  const totalDana = rpcSummary ? rpcSummary.totalIncome : localSummary.totalDanaMasuk;
-  const totalPengeluaran = rpcSummary ? rpcSummary.totalExpense : localSummary.totalPengeluaran;
-  const totalWages = rpcSummary ? rpcSummary.totalWages : localSummary.totalWages;
-  const totalExpensesOnly = rpcSummary ? rpcSummary.totalExpensesOnly : localSummary.totalExpensesOnly;
-  const saldoProyek = rpcSummary ? rpcSummary.balance : localSummary.saldoProyek;
+  const totalDana = useRpcSummary && rawRpcSummary ? rawRpcSummary.totalIncome : localSummary.totalDanaMasuk;
+  const totalPengeluaran = useRpcSummary && rawRpcSummary ? rawRpcSummary.totalExpense : localSummary.totalPengeluaran;
+  const totalWages = useRpcSummary && rawRpcSummary ? rawRpcSummary.totalWages : localSummary.totalWages;
+  const totalExpensesOnly = useRpcSummary && rawRpcSummary ? rawRpcSummary.totalExpensesOnly : localSummary.totalExpensesOnly;
+  const saldoProyek = useRpcSummary && rawRpcSummary ? rawRpcSummary.balance : localSummary.saldoProyek;
 
   const filteredTxs = localTxs.filter(tx => {
     if (activeFilter === 'SEMUA') return true;
@@ -3378,6 +3451,12 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
       <div className="space-y-4">
         {state.projects.map((p) => {
           const isActive = p.id === state.activeProjectId;
+          const dbPw = state.projectWallets?.find(pw => pw.project_id === p.id && isUuidFormat(pw.wallet_id));
+          const dbWalletId =
+            (dbPw?.wallet_id && isUuidFormat(dbPw.wallet_id) ? dbPw.wallet_id.trim() : null) ||
+            (p.walletId && isUuidFormat(p.walletId) ? p.walletId.trim() : null);
+          const dbBudget = Math.max(0, Number(dbPw?.budget_amount ?? dbPw?.budget ?? p.budget) || 0);
+          const liveProj: Project = { ...p, walletId: dbWalletId, budget: dbBudget };
           
           return (
             <Card
@@ -3406,12 +3485,12 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
                   <div className="pt-2 space-y-1">
                     <div>
                       <span className="text-[9px] font-extrabold text-[#64748B] uppercase block">BUDGET TOTAL PROYEK</span>
-                      <span className="text-lg font-chunky text-[#0F172A]">{formatRupiah(p.budget)}</span>
+                      <span className="text-lg font-chunky text-[#0F172A]">{formatRupiah(dbBudget)}</span>
                     </div>
                     <p className="text-[10px] font-bold uppercase text-[#64748B]">
                       Wallet:{' '}
-                      <span className={p.walletId ? 'text-emerald-700' : 'text-amber-700'}>
-                        {p.walletId ? `Terhubung (${p.walletId.slice(0, 8)}...)` : 'Belum terhubung'}
+                      <span className={dbWalletId ? 'text-emerald-700' : 'text-amber-700'}>
+                        {dbWalletId ? `Terhubung (${dbWalletId.slice(0, 8)}...)` : 'Belum terhubung'}
                       </span>
                     </p>
                   </div>
@@ -3432,7 +3511,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
                   {/* Connect / Configure Wallet & Budget Button */}
                   <button
                     onClick={() => {
-                      setProjectForWalletSetup(p);
+                      setProjectForWalletSetup(liveProj);
                       setShowWalletBudgetModal(true);
                     }}
                     className="p-2 border border-[#0F172A]/20 hover:border-[#0284C7] rounded-xl bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#0F172A] font-extrabold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
@@ -3590,7 +3669,11 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({ onCreateProjec
           setShowWalletBudgetModal(false);
           setProjectForWalletSetup(null);
         }}
-        project={projectForWalletSetup}
+        project={
+          projectForWalletSetup
+            ? state.projects.find(pr => pr.id === projectForWalletSetup.id) || projectForWalletSetup
+            : null
+        }
       />
 
       {/* SECURITY CONFIRMATION DELETE MODAL */}

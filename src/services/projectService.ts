@@ -124,11 +124,59 @@ const MISSING_PROJECTS_TABLE_MSG =
   "Tabel 'public.projects' belum tersedia di schema cache Supabase. Jalankan supabase-schema.sql lalu NOTIFY pgrst, 'reload schema'; di Supabase SQL Editor.";
 
 const OPTIONAL_PROJECT_COLUMNS = new Set(['wallet_id', 'budget_amount', 'created_by']);
-const OPTIONAL_PW_COLUMNS = new Set(['budget_amount', 'budget', 'user_id', 'created_by', 'updated_at']);
+const OPTIONAL_PW_COLUMNS = new Set(['budget', 'created_by', 'updated_at', 'user_id']);
+
+async function resolveFallbackUserId(explicitUserId?: string | null): Promise<string | undefined> {
+  if (explicitUserId && isUUID(explicitUserId)) {
+    return explicitUserId.trim();
+  }
+  const storedMandorId = typeof window !== 'undefined' ? localStorage.getItem('dataku_mandor_id') : null;
+  if (storedMandorId && isUUID(storedMandorId)) {
+    return storedMandorId.trim();
+  }
+  try {
+    const { data } = await supabase.auth.getUser();
+    if (data?.user?.id && isUUID(data.user.id)) {
+      return data.user.id.trim();
+    }
+  } catch {
+    // ignore if custom mandor auth without Supabase Auth session
+  }
+  return undefined;
+}
+
+function pickBestProjectWallet(rows: SupabaseProjectWallet[]): SupabaseProjectWallet | null {
+  if (!rows || rows.length === 0) return null;
+  return [...rows].sort((a, b) => {
+    const aHasWallet = isUUID(a.wallet_id) ? 1 : 0;
+    const bHasWallet = isUUID(b.wallet_id) ? 1 : 0;
+    if (aHasWallet !== bHasWallet) return bHasWallet - aHasWallet;
+    const aTime = new Date(a.updated_at || a.created_at || 0).getTime();
+    const bTime = new Date(b.updated_at || b.created_at || 0).getTime();
+    return bTime - aTime;
+  })[0];
+}
 
 export const projectService = {
   isProjectsTableMissing(): boolean {
     return projectsTableMissing;
+  },
+
+  async syncAllLinkedProjectWallets(): Promise<void> {
+    if (!isSupabaseConfigured) return;
+    try {
+      const { error } = await supabase.rpc('sync_all_linked_project_wallets');
+      if (error) {
+        const code = String(error.code || '');
+        const msg = String(error.message || '');
+        if (code === 'PGRST202' || code === '42883' || /could not find the function/i.test(msg)) {
+          return;
+        }
+        console.warn('[projectService] RPC sync_all_linked_project_wallets notice:', error.message);
+      }
+    } catch (err: any) {
+      console.warn('[projectService] sync_all_linked_project_wallets skipped:', err?.message || err);
+    }
   },
 
   async getProjectWallets(projectIds?: string[]): Promise<SupabaseProjectWallet[]> {
@@ -147,7 +195,20 @@ export const projectService = {
         console.warn('Gagal mengambil dataku_project_wallets:', error.message);
         return [];
       }
-      return (data as SupabaseProjectWallet[]) || [];
+      const raw = (data as SupabaseProjectWallet[]) || [];
+      const grouped = new Map<string, SupabaseProjectWallet[]>();
+      for (const row of raw) {
+        if (!row?.project_id) continue;
+        const arr = grouped.get(row.project_id) || [];
+        arr.push(row);
+        grouped.set(row.project_id, arr);
+      }
+      const normalized: SupabaseProjectWallet[] = [];
+      grouped.forEach((rows) => {
+        const best = pickBestProjectWallet(rows);
+        if (best) normalized.push(best);
+      });
+      return normalized;
     } catch {
       return [];
     }
@@ -159,14 +220,12 @@ export const projectService = {
       const { data, error } = await supabase
         .from('dataku_project_wallets')
         .select('*')
-        .eq('project_id', projectId.trim())
-        .limit(1)
-        .maybeSingle();
+        .eq('project_id', projectId.trim());
 
-      if (error) {
+      if (error || !Array.isArray(data)) {
         return null;
       }
-      return (data as SupabaseProjectWallet) || null;
+      return pickBestProjectWallet(data as SupabaseProjectWallet[]);
     } catch {
       return null;
     }
@@ -177,19 +236,27 @@ export const projectService = {
     name: string;
     user_id?: string | null;
     initial_balance?: number;
-  }): Promise<SupabaseWallet | null> {
-    if (!isSupabaseConfigured || !isUUID(params.project_id)) return null;
+  }): Promise<SupabaseWallet> {
+    if (!isSupabaseConfigured) {
+      throw new Error('Koneksi Supabase belum terkonfigurasi.');
+    }
+    if (!isUUID(params.project_id)) {
+      throw new Error('Project ID tidak valid untuk membuat wallet.');
+    }
+
+    const effectiveUserId = await resolveFallbackUserId(params.user_id);
     const insertData: Record<string, any> = {
       project_id: params.project_id.trim(),
       name: params.name.trim() || 'Kas Proyek',
       balance: 0,
       initial_balance: Math.max(0, Number(params.initial_balance) || 0)
     };
-    if (params.user_id && isUUID(params.user_id)) {
-      insertData.user_id = params.user_id.trim();
-      insertData.created_by = params.user_id.trim();
+    if (effectiveUserId) {
+      insertData.user_id = effectiveUserId;
+      insertData.created_by = effectiveUserId;
     }
 
+    const optionalWalletCols = new Set(['project_id', 'user_id', 'created_by', 'initial_balance', 'balance']);
     const attemptData: Record<string, any> = { ...insertData };
     for (let attempt = 0; attempt < 6; attempt++) {
       const { data, error } = await supabase
@@ -198,19 +265,19 @@ export const projectService = {
         .select()
         .single();
 
-      if (!error) return data as SupabaseWallet;
-      if (error.code === '42P01' || error.code === 'PGRST205') {
-        return null;
+      if (!error && data?.id) {
+        return data as SupabaseWallet;
       }
-      const missingCol = getMissingColumnName(error);
-      if (missingCol && missingCol in attemptData && missingCol !== 'name') {
-        delete attemptData[missingCol];
-        continue;
+      if (error) {
+        const missingCol = getMissingColumnName(error);
+        if (missingCol && optionalWalletCols.has(missingCol) && missingCol in attemptData) {
+          delete attemptData[missingCol];
+          continue;
+        }
+        throw new Error(`Gagal membuat wallet baru: ${error.message}`);
       }
-      console.warn('Tidak dapat membuat wallet baru di public.wallets:', error.message);
-      return null;
     }
-    return null;
+    throw new Error('Gagal membuat wallet baru di database.');
   },
 
   async upsertProjectWalletConfig(params: {
@@ -218,7 +285,7 @@ export const projectService = {
     wallet_id: string | null;
     budget_amount: number;
     user_id?: string | null;
-  }): Promise<{ project: SupabaseProject | null; projectWallet: SupabaseProjectWallet | null }> {
+  }): Promise<{ project: SupabaseProject | null; projectWallet: SupabaseProjectWallet }> {
     if (!isSupabaseConfigured) {
       throw new Error('Koneksi Supabase belum terkonfigurasi.');
     }
@@ -229,9 +296,126 @@ export const projectService = {
     const cleanProjectId = params.project_id.trim();
     const cleanWalletId = params.wallet_id && isUUID(params.wallet_id) ? params.wallet_id.trim() : null;
     const safeBudget = Math.max(0, Number(params.budget_amount) || 0);
-    const cleanUserId = params.user_id && isUUID(params.user_id) ? params.user_id.trim() : undefined;
+    const cleanUserId = await resolveFallbackUserId(params.user_id);
 
-    // 1. Update public.projects (wallet_id, budget, budget_amount)
+    // 1. Wajib UPSERT ke public.dataku_project_wallets terlebih dahulu & validasi hasilnya
+    const pwPayload: Record<string, any> = {
+      project_id: cleanProjectId,
+      wallet_id: cleanWalletId,
+      budget_amount: safeBudget,
+      budget: safeBudget,
+      updated_at: new Date().toISOString()
+    };
+    if (cleanUserId) {
+      pwPayload.user_id = cleanUserId;
+      pwPayload.created_by = cleanUserId;
+    }
+
+    let syncedProjectWallet: SupabaseProjectWallet | null = null;
+    const attemptPW: Record<string, any> = { ...pwPayload };
+    let conflictMode: 'project_id' | 'project_id,user_id' | 'manual' = 'project_id';
+
+    for (let i = 0; i < 8; i++) {
+      let data: any = null;
+      let error: any = null;
+
+      if (conflictMode === 'project_id') {
+        const res = await supabase
+          .from('dataku_project_wallets')
+          .upsert(attemptPW, { onConflict: 'project_id' })
+          .select()
+          .single();
+        data = res.data;
+        error = res.error;
+      } else if (conflictMode === 'project_id,user_id' && attemptPW.user_id) {
+        const res = await supabase
+          .from('dataku_project_wallets')
+          .upsert(attemptPW, { onConflict: 'project_id,user_id' })
+          .select()
+          .single();
+        data = res.data;
+        error = res.error;
+      } else {
+        let lookup = supabase
+          .from('dataku_project_wallets')
+          .select('id')
+          .eq('project_id', cleanProjectId);
+        if (cleanUserId && 'user_id' in attemptPW) {
+          lookup = lookup.eq('user_id', cleanUserId);
+        }
+        const { data: existingRows, error: lookupErr } = await lookup.limit(1);
+        if (lookupErr) {
+          error = lookupErr;
+        } else if (existingRows && existingRows.length > 0) {
+          const res = await supabase
+            .from('dataku_project_wallets')
+            .update(attemptPW)
+            .eq('id', existingRows[0].id)
+            .select()
+            .single();
+          data = res.data;
+          error = res.error;
+        } else {
+          const res = await supabase
+            .from('dataku_project_wallets')
+            .insert(attemptPW)
+            .select()
+            .single();
+          data = res.data;
+          error = res.error;
+        }
+      }
+
+      if (!error && data) {
+        syncedProjectWallet = data as SupabaseProjectWallet;
+        break;
+      }
+
+      if (error) {
+        const code = String(error.code || '');
+        const msg = String(error.message || '');
+
+        if (code === '42P10' || /no unique or exclusion constraint matching the ON CONFLICT/i.test(msg)) {
+          if (conflictMode === 'project_id' && attemptPW.user_id) {
+            conflictMode = 'project_id,user_id';
+            continue;
+          }
+          if (conflictMode !== 'manual') {
+            conflictMode = 'manual';
+            continue;
+          }
+        }
+
+        const missingCol = getMissingColumnName(error);
+        if (missingCol && OPTIONAL_PW_COLUMNS.has(missingCol) && missingCol in attemptPW) {
+          delete attemptPW[missingCol];
+          continue;
+        }
+
+        throw new Error(`Gagal menyimpan dataku_project_wallets: ${error.message}`);
+      }
+    }
+
+    if (!syncedProjectWallet) {
+      throw new Error('Data dataku_project_wallets tidak mengembalikan hasil tersimpan.');
+    }
+    if (cleanWalletId && syncedProjectWallet.wallet_id !== cleanWalletId) {
+      throw new Error('Wallet ID belum tersimpan ke dataku_project_wallets.');
+    }
+
+    // 2. Pastikan public.wallets ikut menunjuk ke project_id ini (jika kolom project_id ada)
+    if (cleanWalletId) {
+      try {
+        await supabase
+          .from('wallets')
+          .update({ project_id: cleanProjectId, updated_at: new Date().toISOString() })
+          .eq('id', cleanWalletId);
+      } catch {
+        // ignore jika kolom project_id / updated_at berbeda
+      }
+    }
+
+    // 3. Sinkronkan juga kolom pada public.projects
     const projectUpdateData: Record<string, any> = {
       budget: safeBudget,
       budget_amount: safeBudget,
@@ -265,56 +449,8 @@ export const projectService = {
       throw error;
     }
 
-    // 2. Sync explicit wallet_id + budget_amount ke public.dataku_project_wallets (jika tabel ada)
-    let syncedProjectWallet: SupabaseProjectWallet | null = null;
-    try {
-      const existingPW = await this.getProjectWallet(cleanProjectId);
-      const pwPayload: Record<string, any> = {
-        project_id: cleanProjectId,
-        wallet_id: cleanWalletId,
-        budget_amount: safeBudget,
-        budget: safeBudget,
-        updated_at: new Date().toISOString()
-      };
-      if (cleanUserId) {
-        pwPayload.user_id = cleanUserId;
-        pwPayload.created_by = cleanUserId;
-      }
-
-      const attemptPW = { ...pwPayload };
-      for (let i = 0; i < 6; i++) {
-        const query = existingPW
-          ? supabase
-              .from('dataku_project_wallets')
-              .update(attemptPW)
-              .eq('project_id', cleanProjectId)
-              .select()
-              .maybeSingle()
-          : supabase
-              .from('dataku_project_wallets')
-              .insert(attemptPW)
-              .select()
-              .maybeSingle();
-
-        const { data, error } = await query;
-        if (!error) {
-          syncedProjectWallet = (data as SupabaseProjectWallet) || null;
-          break;
-        }
-        if (error.code === '42P01' || error.code === 'PGRST205') {
-          break;
-        }
-        const missingCol = getMissingColumnName(error);
-        if (missingCol && OPTIONAL_PW_COLUMNS.has(missingCol) && missingCol in attemptPW) {
-          delete attemptPW[missingCol];
-          continue;
-        }
-        console.warn('Gagal menyinkronkan dataku_project_wallets:', error.message);
-        break;
-      }
-    } catch (pwErr: any) {
-      console.warn('dataku_project_wallets sync notice:', pwErr?.message || pwErr);
-    }
+    // 4. Jalankan sync_all_linked_project_wallets() di database setelah link wallet tersimpan
+    await this.syncAllLinkedProjectWallets();
 
     return { project: updatedProject, projectWallet: syncedProjectWallet };
   },
@@ -351,27 +487,31 @@ export const projectService = {
     const projectsList = (data || []) as SupabaseProject[];
     if (projectsList.length > 0) {
       const projectWallets = await this.getProjectWallets(projectsList.map(p => p.id));
-      if (projectWallets.length > 0) {
-        const pwMap = new Map<string, SupabaseProjectWallet>();
-        for (const pw of projectWallets) {
-          if (pw.project_id) pwMap.set(pw.project_id, pw);
-        }
-        return projectsList.map(proj => {
-          const pw = pwMap.get(proj.id);
-          if (!pw) return proj;
-          const pwBudget = Number(pw.budget_amount ?? pw.budget);
-          const mergedBudget =
-            !isNaN(pwBudget) && pwBudget > 0
-              ? pwBudget
-              : Number(proj.budget_amount ?? proj.budget ?? 0);
-          return {
-            ...proj,
-            wallet_id: pw.wallet_id && isUUID(pw.wallet_id) ? pw.wallet_id.trim() : proj.wallet_id ?? null,
-            budget: mergedBudget,
-            budget_amount: mergedBudget
-          };
-        });
+      const pwMap = new Map<string, SupabaseProjectWallet>();
+      for (const pw of projectWallets) {
+        if (pw.project_id) pwMap.set(pw.project_id, pw);
       }
+      return projectsList.map(proj => {
+        const pw = pwMap.get(proj.id);
+        if (!pw) return proj;
+        const pwBudget = Number(pw.budget_amount ?? pw.budget);
+        const mergedBudget =
+          !isNaN(pwBudget) && pwBudget > 0
+            ? pwBudget
+            : Number(proj.budget_amount ?? proj.budget ?? 0);
+        const mergedWalletId =
+          pw.wallet_id && isUUID(pw.wallet_id)
+            ? pw.wallet_id.trim()
+            : proj.wallet_id && isUUID(proj.wallet_id)
+              ? proj.wallet_id.trim()
+              : null;
+        return {
+          ...proj,
+          wallet_id: mergedWalletId,
+          budget: mergedBudget,
+          budget_amount: mergedBudget
+        };
+      });
     }
 
     return projectsList;
@@ -458,7 +598,6 @@ export const projectService = {
 
     projectsTableMissing = false;
 
-    // Pastikan proyek baru memiliki wallet_id & budget_amount eksplisit di public.wallets + dataku_project_wallets
     let resolvedWalletId =
       payload.wallet_id && isUUID(payload.wallet_id)
         ? payload.wallet_id.trim()
@@ -473,9 +612,7 @@ export const projectService = {
         user_id: payload.created_by,
         initial_balance: 0
       });
-      if (createdWallet?.id && isUUID(createdWallet.id)) {
-        resolvedWalletId = createdWallet.id.trim();
-      }
+      resolvedWalletId = createdWallet.id.trim();
     }
 
     const synced = await this.upsertProjectWalletConfig({
@@ -487,7 +624,7 @@ export const projectService = {
 
     return {
       ...(synced.project || createdProject),
-      wallet_id: resolvedWalletId,
+      wallet_id: synced.projectWallet.wallet_id || resolvedWalletId,
       budget: safeBudget,
       budget_amount: safeBudget
     };
@@ -547,16 +684,21 @@ export const projectService = {
       throw new Error('Gagal memperbarui proyek di database.');
     }
 
+    const existingPW = await this.getProjectWallet(id);
     const targetWalletId =
-      updates.wallet_id !== undefined
-        ? (updates.wallet_id && isUUID(updates.wallet_id) ? updates.wallet_id.trim() : null)
-        : updatedProject.wallet_id ?? null;
+      updates.wallet_id && isUUID(updates.wallet_id)
+        ? updates.wallet_id.trim()
+        : existingPW?.wallet_id && isUUID(existingPW.wallet_id)
+          ? existingPW.wallet_id.trim()
+          : updatedProject.wallet_id && isUUID(updatedProject.wallet_id)
+            ? updatedProject.wallet_id.trim()
+            : null;
     const targetBudget = Math.max(
       0,
       Number(updates.budget_amount ?? updates.budget ?? updatedProject.budget_amount ?? updatedProject.budget) || 0
     );
 
-    await this.upsertProjectWalletConfig({
+    const synced = await this.upsertProjectWalletConfig({
       project_id: id,
       wallet_id: targetWalletId,
       budget_amount: targetBudget,
@@ -564,8 +706,8 @@ export const projectService = {
     });
 
     return {
-      ...updatedProject,
-      wallet_id: targetWalletId,
+      ...(synced.project || updatedProject),
+      wallet_id: synced.projectWallet.wallet_id ?? targetWalletId,
       budget: targetBudget,
       budget_amount: targetBudget
     };
