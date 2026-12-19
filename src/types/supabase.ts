@@ -18,11 +18,24 @@ export interface SupabaseProject {
   start_date: string;
   target_date: string;
   budget: number;
+  budget_amount?: number | null;
   initial_budget?: number | null;
   description: string;
   status: 'active' | 'completed' | 'archived';
   wallet_id?: string | null;
   created_by?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface SupabaseProjectWallet {
+  id?: string;
+  project_id: string;
+  wallet_id?: string | null;
+  budget_amount?: number | null;
+  budget?: number | null;
+  user_id?: string | null;
+  created_by?: string | null;
   created_at?: string;
   updated_at?: string;
 }
@@ -33,6 +46,7 @@ export interface SupabaseWallet {
   name?: string;
   balance?: number;
   initial_balance?: number;
+  user_id?: string | null;
   created_at?: string;
   updated_at?: string;
 }

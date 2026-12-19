@@ -183,6 +183,8 @@ export const materialService = {
   async createMaterialTransaction(log: {
     project_id: string;
     material_id: string;
+    wallet_id?: string | null;
+    user_id?: string | null;
     type?: string;
     transaction_type?: string;
     quantity: number;
@@ -222,12 +224,23 @@ export const materialService = {
       description: log.description || ''
     };
 
-    if (log.created_by && isUuidFormat(log.created_by)) {
-      insertData.created_by = log.created_by.trim();
+    const effectiveUserId =
+      log.user_id && isUuidFormat(log.user_id)
+        ? log.user_id.trim()
+        : log.created_by && isUuidFormat(log.created_by)
+          ? log.created_by.trim()
+          : undefined;
+    if (effectiveUserId) {
+      insertData.user_id = effectiveUserId;
+      insertData.created_by = effectiveUserId;
+    }
+    if (log.wallet_id && isUuidFormat(log.wallet_id)) {
+      insertData.wallet_id = log.wallet_id.trim();
     }
 
+    const optionalCols = ['transaction_time', 'transaction_at', 'wallet_id', 'user_id', 'created_by'];
     const attemptData: Record<string, any> = { ...insertData };
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 6; attempt++) {
       const { data, error } = await supabase
         .from('material_transactions')
         .insert([attemptData])
@@ -238,14 +251,15 @@ export const materialService = {
 
       if (error.code === '42703' || error.code === 'PGRST204') {
         const msg = String(error.message || '');
-        if (msg.includes('transaction_time') && 'transaction_time' in attemptData) {
-          delete attemptData.transaction_time;
-          continue;
+        let removed = false;
+        for (const col of optionalCols) {
+          if (msg.includes(col) && col in attemptData) {
+            delete attemptData[col];
+            removed = true;
+            break;
+          }
         }
-        if (msg.includes('transaction_at') && 'transaction_at' in attemptData) {
-          delete attemptData.transaction_at;
-          continue;
-        }
+        if (removed) continue;
       }
       console.error('Error creating material transaction:', error);
       throw error;
@@ -254,6 +268,8 @@ export const materialService = {
   },
 
   async updateMaterialTransaction(id: string, updates: {
+    wallet_id?: string | null;
+    user_id?: string | null;
     quantity?: number;
     unit_price?: number;
     supplier?: string;
@@ -271,6 +287,8 @@ export const materialService = {
     }
 
     const payload: Record<string, any> = {};
+    if (updates.wallet_id && isUuidFormat(updates.wallet_id)) payload.wallet_id = updates.wallet_id.trim();
+    if (updates.user_id && isUuidFormat(updates.user_id)) payload.user_id = updates.user_id.trim();
     if (updates.quantity !== undefined) payload.quantity = Number(updates.quantity) || 0;
     if (updates.unit_price !== undefined) payload.unit_price = Number(updates.unit_price) || 0;
     if (updates.supplier !== undefined) payload.supplier = updates.supplier;
@@ -316,8 +334,9 @@ export const materialService = {
     if (updates.description !== undefined) payload.description = updates.description;
     if (updates.transaction_type !== undefined) payload.transaction_type = updates.transaction_type;
 
+    const optionalCols = ['transaction_time', 'transaction_at', 'wallet_id', 'user_id'];
     const attemptPayload: Record<string, any> = { ...payload };
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 5; attempt++) {
       const { data, error } = await supabase
         .from('material_transactions')
         .update(attemptPayload)
@@ -329,14 +348,15 @@ export const materialService = {
 
       if (error.code === '42703' || error.code === 'PGRST204') {
         const msg = String(error.message || '');
-        if (msg.includes('transaction_time') && 'transaction_time' in attemptPayload) {
-          delete attemptPayload.transaction_time;
-          continue;
+        let removed = false;
+        for (const col of optionalCols) {
+          if (msg.includes(col) && col in attemptPayload) {
+            delete attemptPayload[col];
+            removed = true;
+            break;
+          }
         }
-        if (msg.includes('transaction_at') && 'transaction_at' in attemptPayload) {
-          delete attemptPayload.transaction_at;
-          continue;
-        }
+        if (removed) continue;
       }
       console.error('Error updating material transaction:', error);
       throw error;

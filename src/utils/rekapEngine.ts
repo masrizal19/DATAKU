@@ -119,16 +119,26 @@ export function buildCurrentReportData(
     }
   }
 
-  // 1. Filter Mutasi Dana
-  const projectTxs = state.transactions.filter(t => t.projectId === project.id);
+  // 1. Filter Mutasi Dana (cocokkan projectId atau explicit walletId proyek aktif)
+  const txMap = new Map<string, Transaction>();
+  for (const t of state.transactions) {
+    const matchesProject = t.projectId === project.id;
+    const matchesWallet = Boolean(project.walletId && t.walletId === project.walletId);
+    if (matchesProject || matchesWallet) {
+      txMap.set(t.id, t);
+    }
+  }
+  const projectTxs = Array.from(txMap.values());
   const mutasiDana = projectTxs.filter(tx => {
+    if (tx.type === 'DANA_MASUK' && tx.referenceId && tx.referenceId === project.id) {
+      return false;
+    }
     const txDateStr = tx.date.substring(0, 10);
     return txDateStr >= dateStart && txDateStr <= dateEnd;
   }).sort((a, b) => {
     const orderA = a.displayOrder || 0;
     const orderB = b.displayOrder || 0;
     if (orderA !== orderB) return orderA - orderB;
-    // Fallback to date ASC
     // Fallback to transaction_at/date ASC
     const dateA = new Date(a.date).getTime();
     const dateB = new Date(b.date).getTime();

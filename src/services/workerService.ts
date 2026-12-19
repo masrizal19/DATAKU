@@ -364,6 +364,8 @@ export const workerService = {
 
   async createWorkerPayment(payment: {
     project_id: string;
+    wallet_id?: string | null;
+    user_id?: string | null;
     week_id?: string | null;
     week_worker_id?: string | null;
     worker_id: string;
@@ -395,28 +397,53 @@ export const workerService = {
           hour12: false
         }).format(new Date())}+07:00`;
 
-    const { data, error } = await supabase
-      .from('dataku_worker_payments')
-      .insert({
-        project_id: String(payment.project_id),
-        week_id: payment.week_id || null,
-        week_worker_id: payment.week_worker_id || null,
-        worker_id: payment.worker_id,
-        amount: Number(payment.amount) || 0,
-        payment_date: normalizedDate,
-        payment_at: normalizedAt,
-        payment_method: payment.payment_method || 'Kas Tunai',
-        notes: payment.notes || '',
-        receipt_attachment_id: payment.receipt_attachment_id || null
-      })
-      .select()
-      .single();
+    const payload: Record<string, any> = {
+      project_id: String(payment.project_id),
+      week_id: payment.week_id || null,
+      week_worker_id: payment.week_worker_id || null,
+      worker_id: payment.worker_id,
+      amount: Number(payment.amount) || 0,
+      payment_date: normalizedDate,
+      payment_at: normalizedAt,
+      payment_method: payment.payment_method || 'Kas Tunai',
+      notes: payment.notes || '',
+      receipt_attachment_id: payment.receipt_attachment_id || null
+    };
+    if (payment.wallet_id && isUuidFormat(payment.wallet_id)) {
+      payload.wallet_id = payment.wallet_id.trim();
+    }
+    if (payment.user_id && isUuidFormat(payment.user_id)) {
+      payload.user_id = payment.user_id.trim();
+      payload.created_by = payment.user_id.trim();
+    }
 
-    if (error) {
+    const optionalCols = ['wallet_id', 'user_id', 'created_by', 'payment_at'];
+    const attemptPayload: Record<string, any> = { ...payload };
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const { data, error } = await supabase
+        .from('dataku_worker_payments')
+        .insert(attemptPayload)
+        .select()
+        .single();
+
+      if (!error) return data as DatakuWorkerPayment;
+
+      if (error.code === '42703' || error.code === 'PGRST204') {
+        const msg = String(error.message || '');
+        let removed = false;
+        for (const col of optionalCols) {
+          if (msg.includes(col) && col in attemptPayload) {
+            delete attemptPayload[col];
+            removed = true;
+            break;
+          }
+        }
+        if (removed) continue;
+      }
       console.error('Error inserting dataku_worker_payment:', error);
       throw error;
     }
-    return data as DatakuWorkerPayment;
+    throw new Error('Gagal menyimpan pembayaran upah tukang.');
   },
 
   async updateWorkerPayment(id: string, updates: Partial<DatakuWorkerPayment>): Promise<DatakuWorkerPayment> {
