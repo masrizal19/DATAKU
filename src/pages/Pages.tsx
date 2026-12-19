@@ -9,6 +9,7 @@ import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { Card, Button, Badge, Modal, Input, TextArea, Select } from '../components/Common';
 import { formatRupiah, formatTanggal, formatTanggalWaktu } from '../utils/format';
 import { combineDateTime, getJakartaDateString, getJakartaTimeInputString, getTransactionPeriodMetadata } from '../utils/datetime';
+import { computeProjectFinanceSummary } from '../utils/financeSummary';
 import { ProjectCalculator } from '../components/Calculator';
 import {
   TrendingUp,
@@ -147,16 +148,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     );
   }
 
-  // Calculate totals for active project
+  // Calculate totals for active project (budget awal + transactions + wallet_transfers)
   const projectTxs = state.transactions.filter(t => t.projectId === activeProj.id);
-  const totalDanaMasuk = projectTxs.filter(t => t.type === 'DANA_MASUK').reduce((acc, c) => acc + c.amount, 0);
-  const totalPengeluaran = projectTxs.filter(t => t.type === 'PENGELUARAN' || t.type === 'UPAH_TUKANG').reduce((acc, c) => acc + c.amount, 0);
-  const saldoProyek = totalDanaMasuk - totalPengeluaran;
-
-  // Budget calculations
-  const budgetTerpakaiPersen = activeProj.budget > 0
-    ? Math.min(100, Math.round((totalPengeluaran / activeProj.budget) * 1000) / 10)
-    : 0;
+  const {
+    totalDanaMasuk,
+    totalPengeluaran,
+    saldoProyek,
+    budgetTerpakaiPersen
+  } = computeProjectFinanceSummary(
+    activeProj,
+    state.transactions,
+    state.walletTransfers || []
+  );
 
   // Today daily report check
   const todayStr = new Date().toISOString().substring(0, 10);
@@ -1157,11 +1160,17 @@ export const FinanceView: React.FC = () => {
 
   const currentReportData = buildCurrentReportData(state, activeProj.id, { periode: 'bulan' });
 
-  const totalDana = projectTxs.filter(t => t.type === 'DANA_MASUK').reduce((acc, c) => acc + c.amount, 0);
-  const totalPengeluaran = projectTxs.filter(t => t.type === 'PENGELUARAN' || t.type === 'UPAH_TUKANG').reduce((acc, c) => acc + c.amount, 0);
-  const totalWages = projectTxs.filter(t => t.type === 'UPAH_TUKANG').reduce((acc, c) => acc + c.amount, 0);
-  const totalExpensesOnly = projectTxs.filter(t => t.type === 'PENGELUARAN').reduce((acc, c) => acc + c.amount, 0);
-  const saldoProyek = totalDana - totalPengeluaran;
+  const {
+    totalDanaMasuk: totalDana,
+    totalPengeluaran,
+    totalWages,
+    totalExpensesOnly,
+    saldoProyek
+  } = computeProjectFinanceSummary(
+    activeProj,
+    state.transactions,
+    state.walletTransfers || []
+  );
 
   const filteredTxs = localTxs.filter(tx => {
     if (activeFilter === 'SEMUA') return true;

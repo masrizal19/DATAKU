@@ -18,7 +18,7 @@ import { reportService, mapSupabaseDailyReportToApp } from '../services/reportSe
 import { fundService } from '../services/fundService';
 import { getMandorUuid } from '../services/userService';
 import { isUuidFormat } from '../utils/uuid';
-import { AppState, User, Project, Transaction, Material, MaterialLog, Worker, MasterWorker, DailyReport, Notification, MaterialCategory, AppIdentityConfig } from '../types';
+import { AppState, User, Project, Transaction, WalletTransfer, Material, MaterialLog, Worker, MasterWorker, DailyReport, Notification, MaterialCategory, AppIdentityConfig } from '../types';
 import { identityService, DEFAULT_IDENTITY_CONFIG } from '../services/identityService';
 import { appSettingsService, mapDbToIdentity, mapDbToPrintSettings, APP_SETTINGS_STORAGE_KEY } from '../services/appSettingsService';
 import { printSettingsService } from '../services/printSettingsService';
@@ -98,6 +98,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       projects: [],
       activeProjectId: savedActiveProject,
       transactions: [],
+      walletTransfers: [],
       materials: [],
       materialLogs: [],
       workers: [],
@@ -261,22 +262,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return true;
   }, [identityConfig, printSettings, state.currentUser, applySettingsToState]);
 
-  // Domain loader for Transactions
+  // Domain loader for Transactions & Wallet Transfers
   const loadTransactions = useCallback(async (projectId: string) => {
     if (!isSupabaseConfigured || !projectId) return;
     try {
-      const data = await transactionService.getTransactions(projectId);
+      const [data, rawTransfers] = await Promise.all([
+        transactionService.getTransactions(projectId),
+        transactionService.getWalletTransfers(projectId)
+      ]);
       const mapped = data.map(mapSupabaseTransactionToApp);
-      
+      const mappedTransfers: WalletTransfer[] = rawTransfers.map(tr => ({
+        id: tr.id,
+        projectId: tr.project_id ?? null,
+        fromWalletId: tr.from_wallet_id ?? null,
+        toWalletId: tr.to_wallet_id ?? null,
+        amount: Number(tr.amount) || 0,
+        date: tr.transaction_date || tr.transfer_date || tr.created_at || new Date().toISOString(),
+        description: tr.description || '',
+        createdAt: tr.created_at
+      }));
+
       setState(prev => {
-        // Simple reference check or deep equality check to prevent unnecessary re-renders
-        if (prev.transactions.length === mapped.length && 
-            JSON.stringify(prev.transactions) === JSON.stringify(mapped)) {
+        const sameTx =
+          prev.transactions.length === mapped.length &&
+          JSON.stringify(prev.transactions) === JSON.stringify(mapped);
+        const prevTransfers = prev.walletTransfers || [];
+        const sameTransfers =
+          prevTransfers.length === mappedTransfers.length &&
+          JSON.stringify(prevTransfers) === JSON.stringify(mappedTransfers);
+        if (sameTx && sameTransfers) {
           return prev;
         }
         return {
           ...prev,
-          transactions: mapped
+          transactions: mapped,
+          walletTransfers: mappedTransfers
         };
       });
     } catch (err) {
@@ -570,17 +590,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const addProject = async (proj: Omit<Project, 'id' | 'isArchived' | 'isActive'>) => {
     try {
       const mandorUuid = await getMandorUuid(state.currentUser?.name);
+      const initialBudget = Math.max(0, Number(proj.budget) || 0);
       const created = await projectService.createProject({
         name: proj.name,
         owner_name: proj.owner,
         location: proj.location,
         start_date: proj.startDate,
         target_date: proj.targetDate,
-        budget: Number(proj.budget) || 0,
+        budget: initialBudget,
         description: proj.notes || '',
         status: 'active',
         created_by: mandorUuid
       });
+
+      // Seed saldo awal dari budget ke tabel transactions bila budget > 0 & belum ada transaksi
+      if (isSupabaseConfigured && initialBudget > 0) {
+        try {
+          const existingSeed = await transactionService.findTransactionByReference(
+            created.id,
+            created.id
+          );
+          if (!existingSeed) {
+            await transactionService.createTransaction({
+              project_id: created.id,
+              wallet_id: created.wallet_id ?? null,
+              transaction_type: 'income',
+              category: 'Budget Awal',
+              amount: initialBudget,
+              recipient: proj.owner || 'Pemilik Proyek',
+              description: `Saldo budget awal proyek ${created.name}`,
+              transaction_date: proj.startDate || new Date().toISOString().substring(0, 10),
+              reference_id: created.id,
+              created_by: mandorUuid
+            });
+          }
+        } catch (seedErr) {
+          // Non-blocking: kartu Beranda tetap membaca projects.budget jika belum ada transaksi
+          console.warn('[DATAKU] Gagal membuat transaksi Budget Awal otomatis:', seedErr);
+        }
+      }
 
       localStorage.setItem(ACTIVE_PROJECT_KEY, created.id);
       triggerNotification(`Proyek "${created.name}" berhasil dibuat.`, 'INFO');
@@ -609,19 +657,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const updateProject = async (proj: Project) => {
     try {
+      const normalizedBudget = Math.max(0, Number(proj.budget) || 0);
       await projectService.updateProject(proj.id, {
         name: proj.name,
         owner_name: proj.owner,
         location: proj.location,
         start_date: proj.startDate,
         target_date: proj.targetDate,
-        budget: proj.budget,
+        budget: normalizedBudget,
         description: proj.notes,
         status: proj.isArchived ? 'archived' : 'active'
       });
 
+      // Sinkronkan nominal transaksi 'Budget Awal' jika proyek memiliki transaksi seed otomatis
+      if (isSupabaseConfigured) {
+        try {
+          const seededTx = await transactionService.findTransactionByReference(proj.id, proj.id);
+          if (seededTx && Number(seededTx.amount) !== normalizedBudget) {
+            await transactionService.updateTransaction(seededTx.id, {
+              amount: normalizedBudget,
+              recipient: proj.owner || seededTx.recipient,
+              preserveTime: true
+            });
+          }
+        } catch (syncErr) {
+          console.warn('[DATAKU] Sinkronisasi Budget Awal dilewati:', syncErr);
+        }
+      }
+
       triggerNotification(`Proyek "${proj.name}" berhasil diperbarui.`, 'INFO');
-      await loadProjects();
+      await Promise.all([
+        loadProjects(),
+        state.activeProjectId === proj.id ? loadTransactions(proj.id) : Promise.resolve()
+      ]);
     } catch (err: any) {
       console.error('Gagal memperbarui proyek:', err);
       triggerNotification(`Gagal memperbarui proyek: ${err?.message || 'Terjadi kesalahan sistem'}`, 'ALERT');

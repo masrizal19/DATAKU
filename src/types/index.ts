@@ -52,6 +52,17 @@ export interface Transaction {
   createdAt?: string;
 }
 
+export interface WalletTransfer {
+  id: string;
+  projectId?: string | null;
+  fromWalletId?: string | null;
+  toWalletId?: string | null;
+  amount: number;
+  date: string;
+  description?: string;
+  createdAt?: string;
+}
+
 export type MaterialCategory =
   | 'Semen'
   | 'Pasir'
@@ -194,6 +205,7 @@ export interface AppState {
   projects: Project[];
   activeProjectId: string | null;
   transactions: Transaction[];
+  walletTransfers?: WalletTransfer[];
   materials: Material[];
   materialLogs: MaterialLog[];
   workers: Worker[];
